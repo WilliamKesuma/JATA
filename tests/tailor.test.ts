@@ -43,8 +43,8 @@ describe("pickBestResult", () => {
     expect(await pickBestResult(stream(reply(220), reply(120)))).toEqual(reply(120));
   });
 
-  it("falls back to the shortest when none fit", async () => {
-    expect(await pickBestResult(stream(reply(170), reply(200)))).toEqual(reply(170));
+  it("settles for the shorter of two when neither fits", async () => {
+    expect(await pickBestResult(stream(reply(170), reply(200), reply(120)))).toEqual(reply(170));
   });
 
   it("returns null when every model failed", async () => {

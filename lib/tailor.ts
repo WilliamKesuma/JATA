@@ -42,16 +42,18 @@ export function toTailorResult(
   };
 }
 
-/** Takes the first reply whose email fits the word limit, else the shortest. */
+/** Takes the first reply whose email fits the word limit, else the shorter of two. */
 export async function pickBestResult(
   results: AsyncIterable<TailorResult>
 ): Promise<TailorResult | null> {
   let shortest: TailorResult | null = null;
+  let tries = 0;
   for await (const result of results) {
     if (countWords(result.coverEmail) <= MAX_EMAIL_WORDS) return result;
     if (!shortest || countWords(result.coverEmail) < countWords(shortest.coverEmail)) {
       shortest = result;
     }
+    if (++tries === 2) break;
   }
   return shortest;
 }

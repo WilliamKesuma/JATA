@@ -20,7 +20,7 @@ AI can still get things wrong. Read the result before you send it.
 3. **Shortlist.** Plain code scores the entries against the job and keeps the top 20, so the prompt stays small.
 4. **Tailor.** Gemini writes the summary and email, and returns the IDs of the entries it chose. Any ID that isn't in your CV is removed.
 
-If the first Gemini model fails, cuts its reply short or writes too long an email, a stronger model gets a turn.
+If a Gemini model is overloaded, too slow, or cuts its reply short, JATA tries the next of four models, for up to 52 seconds in total. An email that runs too long also gets a second try.
 
 ## Keeping a public demo affordable
 
