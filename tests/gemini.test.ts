@@ -28,6 +28,13 @@ const writes = (gapMs: number) => async ({ config }: Params) =>
     }
   })();
 
+/** Writes `pieces`, then fails the way the SDK does when a stream ends unfinished. */
+const endsUnfinished = (pieces: string[]) => async () =>
+  (async function* () {
+    for (const text of pieces) yield { text };
+    throw new Error("Incomplete JSON segment at the end");
+  })();
+
 const ask = async () =>
   (await generateJson("key", { contents: "hi" }, (value) => value as object).next()).value;
 
@@ -63,6 +70,32 @@ describe("generateJson", () => {
     generateContentStream.mockImplementationOnce(writes(0));
     expect(await ask()).toEqual({ ok: true });
     expect(generateContentStream).toHaveBeenCalledTimes(GEMINI_MODELS.length + 1);
+  });
+
+  it("keeps a whole reply when the stream ends unfinished after it", async () => {
+    generateContentStream.mockImplementationOnce(endsUnfinished(['{"ok":', "true}"]));
+    expect(await ask()).toEqual({ ok: true });
+    expect(generateContentStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves to the next model when a stream ends unfinished mid-reply", async () => {
+    generateContentStream
+      .mockImplementationOnce(endsUnfinished(['{"ok":']))
+      .mockImplementationOnce(writes(0));
+    expect(await ask()).toEqual({ ok: true });
+    expect(generateContentStream.mock.calls.map(([params]) => params.model)).toEqual([
+      GEMINI_MODELS[0].model,
+      GEMINI_MODELS[1].model,
+    ]);
+  });
+
+  it("logs only the length of a cut-off reply, never its text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    generateContentStream.mockImplementationOnce(endsUnfinished(['{"ok":', "true}"]));
+    await ask();
+    const logged = warn.mock.calls.flat().join(" ");
+    expect(logged).toContain(`${GEMINI_MODELS[0].model} stream ended unfinished after 11 characters`);
+    expect(logged).not.toContain('{"ok"');
   });
 
   it("waits for a slow model that is still writing", async () => {
