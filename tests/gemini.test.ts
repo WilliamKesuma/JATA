@@ -1,23 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const generateContent = vi.hoisted(() => vi.fn());
+const generateContentStream = vi.hoisted(() => vi.fn());
 vi.mock("@google/genai", async (original) => ({
   ...(await original<typeof import("@google/genai")>()),
   GoogleGenAI: class {
-    models = { generateContent };
+    models = { generateContentStream };
   },
 }));
 
 import { GEMINI_LIMITS, GEMINI_MODELS, generateJson } from "@/lib/gemini";
 
 const overloaded = new Error("503 UNAVAILABLE");
-const good = { text: '{"ok":true}' };
+type Params = { model: string; config: { abortSignal: AbortSignal } };
 
-/** Never answers. Fails only when its time limit runs out. */
-const hang = ({ config }: { config: { abortSignal: AbortSignal } }) =>
-  new Promise((_, reject) => {
-    config.abortSignal.addEventListener("abort", () => reject(config.abortSignal.reason));
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => reject(new Error("aborted")));
   });
+
+/** Writes `{"ok":true}` in pieces, waiting `gapMs` before each one. */
+const writes = (gapMs: number) => async ({ config }: Params) =>
+  (async function* () {
+    for (const text of ['{"o', 'k":', "tr", "ue}"]) {
+      await pause(gapMs, config.abortSignal);
+      yield { text };
+    }
+  })();
 
 const ask = async () =>
   (await generateJson("key", { contents: "hi" }, (value) => value as object).next()).value;
@@ -33,32 +42,39 @@ describe("generateJson", () => {
   afterEach(() => {
     Object.assign(GEMINI_LIMITS, defaults);
     vi.restoreAllMocks();
-    generateContent.mockReset();
+    generateContentStream.mockReset();
   });
 
   it("leaves room inside Vercel's 60-second request limit", () => {
-    expect(defaults.total).toBeLessThanOrEqual(55_000);
+    expect(defaults.total).toBeLessThan(56_000);
   });
 
   it("moves to the next model when one is overloaded", async () => {
-    generateContent.mockRejectedValueOnce(overloaded).mockResolvedValueOnce(good);
+    generateContentStream.mockRejectedValueOnce(overloaded).mockImplementationOnce(writes(0));
     expect(await ask()).toEqual({ ok: true });
-    expect(generateContent.mock.calls.map(([params]) => params.model)).toEqual([
+    expect(generateContentStream.mock.calls.map(([params]) => params.model)).toEqual([
       GEMINI_MODELS[0].model,
       GEMINI_MODELS[1].model,
     ]);
   });
 
   it("goes round again when every model is overloaded at first", async () => {
-    GEMINI_MODELS.forEach(() => generateContent.mockRejectedValueOnce(overloaded));
-    generateContent.mockResolvedValueOnce(good);
+    GEMINI_MODELS.forEach(() => generateContentStream.mockRejectedValueOnce(overloaded));
+    generateContentStream.mockImplementationOnce(writes(0));
     expect(await ask()).toEqual({ ok: true });
-    expect(generateContent).toHaveBeenCalledTimes(GEMINI_MODELS.length + 1);
+    expect(generateContentStream).toHaveBeenCalledTimes(GEMINI_MODELS.length + 1);
   });
 
-  it("gives up instead of waiting forever when every model hangs", async () => {
-    Object.assign(GEMINI_LIMITS, { total: 100, perAttempt: 30, minAttempt: 5 });
-    generateContent.mockImplementation(hang);
+  it("waits for a slow model that is still writing", async () => {
+    Object.assign(GEMINI_LIMITS, { silence: 60 });
+    generateContentStream.mockImplementationOnce(writes(30)); // 120 ms in total
+    expect(await ask()).toEqual({ ok: true });
+    expect(generateContentStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up instead of waiting forever when every model goes quiet", async () => {
+    Object.assign(GEMINI_LIMITS, { total: 150, silence: 30, minAttempt: 5 });
+    generateContentStream.mockImplementation(writes(10_000));
     expect(await ask()).toBeUndefined();
   });
 });

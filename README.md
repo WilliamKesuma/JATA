@@ -20,7 +20,7 @@ AI can still get things wrong. Read the result before you send it.
 3. **Shortlist.** Plain code scores the entries against the job and keeps the top 20, so the prompt stays small.
 4. **Tailor.** Gemini writes the summary and email, and returns the IDs of the entries it chose. Any ID that isn't in your CV is removed.
 
-If a Gemini model is overloaded, too slow, or cuts its reply short, JATA tries the next of four models, for up to 52 seconds in total. An email that runs too long also gets a second try.
+If a Gemini model is overloaded, goes quiet, or cuts its reply short, JATA tries the next of four models, for up to 54 seconds in total. An email that runs too long also gets a second try.
 
 ## Keeping a public demo affordable
 
@@ -48,7 +48,7 @@ cp .env.example .env.local   # then add your GEMINI_API_KEY
 npm run dev
 ```
 
-Open http://localhost:3000. Run the tests with `npm test`.
+Open http://localhost:3000. Run the tests with `npm test`. If the AI seems slow, `npm run check:gemini` times each model.
 
 Accounts (Supabase) are optional and still in progress. Sign-in stays hidden until its keys are set.
 

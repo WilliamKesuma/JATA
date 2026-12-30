@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:gemini": "node --env-file=.env.local scripts/check-gemini.mjs"
   },
   "dependencies": {
     "@fontsource-variable/schibsted-grotesk": "^6.0.1",
