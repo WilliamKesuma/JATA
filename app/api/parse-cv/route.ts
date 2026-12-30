@@ -330,7 +330,7 @@ ${txtContent.slice(0, MAX_CV_CHARS)}
 
     if (!parsedCv) {
       return NextResponse.json(
-        { error: "We couldn't read that CV just now. Try again, or upload it as DOCX or TXT." },
+        { error: "The AI service is busy or slow right now. Wait a minute, then try again." },
         { status: 502 }
       );
     }

@@ -66,6 +66,11 @@ export function CvUploadCard({
             )}
           </button>
         )}
+        {isParsing && (
+          <p role="status" className="mt-2 text-sm text-muted">
+            This can take up to a minute.
+          </p>
+        )}
       </form>
       {error && <ErrorMessage>{error}</ErrorMessage>}
     </section>

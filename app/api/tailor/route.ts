@@ -128,7 +128,7 @@ ${bullets.map(formatBulletForPrompt).join("\n")}
     );
 
     if (!result) {
-      return errorResponse("The AI couldn't finish this one. Please try again.", 502);
+      return errorResponse("The AI service is busy or slow right now. Wait a minute, then try again.", 502);
     }
 
     return NextResponse.json(result);
