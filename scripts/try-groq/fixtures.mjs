@@ -161,3 +161,10 @@ export const LEVELLED_SKILLS = [
   "Excel", "SQL", "Python", "Pandas", "Power BI", "Tableau", "SAP", "AWS", "ERP",
   "Indonesian", "English", "Swift", "React", "JavaScript",
 ];
+
+/** Names in the bullets that a shown line must keep. */
+export const NAMES = [
+  "Bank Telaga Biru", "Selatan Airways", "Orbita Malaysia", "Room Booking System", "Nimbora HR",
+  "Lead Solutions Architect", "Best Team", "LipatKata", "App Store", "Harrowmere University",
+  "University of Penfold Bay", "Lindqvist Institute of Technology", "Command Center",
+];

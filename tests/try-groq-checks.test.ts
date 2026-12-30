@@ -273,12 +273,33 @@ describe("checkTailor", () => {
       sources: ["L23"],
       reason: "",
     };
-    reply.bullets.L34 = reword("Served as Project Manager for 3 of 5 projects, running UAT with clients through Jira.", ["L34"]);
+    reply.bullets.L34 = reword(
+      "Served as Project Manager for 3 of 5 projects, running UAT with clients and teams of 4–5 through Jira, Trello and Miro.",
+      ["L34"]
+    );
     const result = checkTailor(reply, erp);
     expect(result.fails).toEqual([]);
     expect(result.rules).toEqual([]);
     expect(result.shown).toBe(8);
     expect(result.useful).toMatchObject({ headline: true, summary: true, bullets: true, all: true });
+  });
+
+  it("flags a shown line that drops names, numbers or tools", () => {
+    const reply = untouched();
+    reply.bullets.L15 = reword("Supported corporate client engagement and event planning for Bank Telaga Biru.", ["L15"]);
+    reply.bullets.L34 = reword("Served as Project Manager for 3 of 5 projects using Jira.", ["L34"]);
+    const rules = checkTailor(reply, erp).rules;
+    expect(rules).toContain("L15: dropped Selatan Airways, Orbita Malaysia");
+    expect(rules).toContain("L34: dropped Trello, Miro, UAT, 4");
+  });
+
+  it("counts changed lines and the share of shown words that are marked", () => {
+    const reply = untouched();
+    reply.bullets.L27 = reword("Oversaw testing and reviewed the Room Booking System against client requirements.", ["L27"]);
+    const result = checkTailor(reply, erp);
+    expect(result.linesChanged).toBe(1);
+    expect(result.markedWords).toBe(1);
+    expect(result.markedShare).toBeCloseTo(1 / result.shownWords);
   });
 
   it("flags the two similar requirements bullets when both are shown and alike", () => {

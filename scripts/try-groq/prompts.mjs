@@ -124,7 +124,11 @@ Return JSON only, in this order:
 3. summary: exactly three sentences (first, second, third), CV style, without "I", her name, "she" or "her". Each sentence lists its own sources and stays close to the wording of those lines, changing only what the job needs.
 4. skills: the skill lines to show, reordered, regrouped or trimmed for this job. skillsReason: why.
 
-Every headline, summary sentence, reworded line and skill line lists in "sources" the IDs (like "L23") of the master CV lines its facts come from. No source, no change. Reworded lines stay close to their source's wording.
+Every headline, summary sentence, reworded line and skill line lists in "sources" the IDs (like "L23") of the master CV lines its facts come from. No source, no change.
+
+Change as little as possible:
+- Keep a bullet word for word ("keep") unless a change clearly helps with this job. Choosing which bullets to show is usually enough.
+- When you do reword or split a line, never drop its client names, numbers, tools or results. Change only the words that make it fit the job.
 
 Truth rules:
 - Use only facts in the master CV. Never invent or inflate experience, numbers, tools, titles, qualifications or years.

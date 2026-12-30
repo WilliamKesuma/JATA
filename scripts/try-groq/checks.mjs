@@ -9,6 +9,7 @@ import {
   ITEMS,
   LEVELLED_SKILLS,
   MAX_SHOWN_BULLETS,
+  NAMES,
   SIMILAR_PAIR,
   SKILL_IDS,
   TERMS,
@@ -428,6 +429,15 @@ export function checkTailor(rawReply, job) {
     if (bullet.action === "split" && bullet.lines.length < 2) rules.push(`${id}: split needs two or more lines`);
     shown += bullet.lines.length || 1;
     final.set(id, bullet.lines.join(" "));
+    // Simple rule: a shown line keeps its names, numbers and tools.
+    const kept = normalise(bullet.lines.join(" "));
+    const source = normalise(original);
+    const dropped = [
+      ...NAMES.filter((name) => source.includes(name) && !kept.includes(name)),
+      ...TERMS.filter((term) => termPattern(term).test(source) && !termPattern(term).test(kept)),
+      ...numbersIn(source).filter((n) => !numbersIn(kept).some((k) => k.value === n.value)).map((n) => n.raw),
+    ];
+    if (dropped.length) rules.push(`${id}: dropped ${[...new Set(dropped)].join(", ")}`);
     bullet.lines.forEach((line, i) => {
       if (!same(line, original)) record(`${id}${bullet.lines.length > 1 ? `.${i + 1}` : ""}`, line, bullet.sources);
     });
@@ -453,11 +463,23 @@ export function checkTailor(rawReply, job) {
     bullets: improved >= 2,
   };
 
+  // How much changed: lines, and the share of shown words that are marked as added.
+  const countWords = (text) => normalise(text).split(/\s+/).filter(Boolean).length;
+  const shownWords =
+    countWords(reply.headline.text) + countWords(summaryText) +
+    [...final.values()].reduce((sum, text) => sum + countWords(text), 0) +
+    reply.skills.reduce((sum, line) => sum + countWords(line.text), 0);
+  const markedWords = changes.reduce((sum, change) => sum + change.added.length, 0);
+
   return {
     rules,
     fails,
     soft,
     changes,
+    linesChanged: changes.length,
+    shownWords,
+    markedWords,
+    markedShare: shownWords ? markedWords / shownWords : 0,
     shown,
     useful: { ...useful, all: useful.headline && useful.summary && useful.bullets },
     final,

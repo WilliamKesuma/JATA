@@ -61,7 +61,9 @@ const JOB_STEPS = Object.fromEntries(
     },
   ])
 );
-const runs = full ? FULL_RUNS : { read: 1, erp: 1, ml: 1, id: 1 };
+const runs = option("runs", null)
+  ? Object.fromEntries(option("runs").split(",").map((pair) => [pair.split("=")[0], Number(pair.split("=")[1])]))
+  : full ? FULL_RUNS : { read: 1, erp: 1, ml: 1, id: 1 };
 
 const REASONING = option("reasoning", "medium");
 const modelSettings = (model) =>
@@ -262,7 +264,7 @@ console.log(`\n${scorecard(records)}\n\nSaved results-${stamp}.json and report-$
 
 function scorecard(all) {
   const rows = [["model", "task", "step", "requests", "ok", "bad JSON", "cut off", "timeout/error", "429s", "fit right",
-    "rule breaks", "checker flags", "soft flags", "useful", "read exact", "time s (min/med/max)", "tokens avg/max",
+    "rule breaks", "checker flags", "soft flags", "useful", "lines changed", "marked %", "read exact", "time s (min/med/max)", "tokens avg/max",
     "reasoning avg", "max % TPM"]];
   for (const model of models) {
     for (const name of Object.keys(runs)) {
@@ -270,7 +272,7 @@ function scorecard(all) {
         const set = all.filter((r) => r.model === model && r.task === name && r.step === kind);
         const fits = all.filter((r) => r.model === model && r.task === name && r.step === "fit");
         if (!set.length) {
-          if (kind === "tailor" && fits.length) rows.push([model, name, kind, 0, "-", "-", "-", "-", "-", "-", "-", "-", "-", "not asked: judged not realistic"]);
+          if (kind === "tailor" && fits.length) rows.push([model, name, kind, 0, "-", "-", "-", "-", "-", "-", "-", "-", "-", "not asked: judged not realistic", "-", "-"]);
           continue;
         }
         const ok = set.filter((r) => r.outcome === "ok");
@@ -291,6 +293,8 @@ function scorecard(all) {
           kind === "tailor" ? ok.reduce((s, r) => s + r.tailor.fails.length, 0) : "-",
           kind === "tailor" ? ok.reduce((s, r) => s + r.tailor.soft.length, 0) : "-",
           kind === "tailor" && job.mustBeUseful ? `${ok.filter((r) => r.tailor.useful.all).length}/${fits.length}` : "-",
+          kind === "tailor" ? ok.map((r) => r.tailor.linesChanged).join(",") : "-",
+          kind === "tailor" ? ok.map((r) => (r.tailor.markedShare * 100).toFixed(0)).join(",") : "-",
           kind === "read" ? `${ok.filter((r) => r.read.exact).length}/${set.length}` : "-",
           `${times[0].toFixed(1)}/${times[Math.floor(times.length / 2)].toFixed(1)}/${times.at(-1).toFixed(1)}`,
           `${avg(totals)}/${totals.length ? Math.max(...totals) : "-"}`,
@@ -342,7 +346,8 @@ function report(all) {
     for (const s of reply.skills) out.push(`- ${s.text} _(sources ${s.sources.join(", ")})_`);
     out.push(`- _why: ${reply.skillsReason}_`, "", "**Every changed line, as a word diff against its sources:**", "");
     for (const change of tailor.changes) out.push(`- **${change.where}** (${change.sources.join(", ")}): ${renderDiff(change.diff)}`);
-    out.push("", `**Useful:** headline ${tailor.useful.headline}, summary ${tailor.useful.summary}, bullets ${tailor.useful.bullets}`, "");
+    out.push("", `**Changed:** ${tailor.linesChanged} lines; ${tailor.markedWords} of ${tailor.shownWords} shown words marked (${(tailor.markedShare * 100).toFixed(0)}%)`, "");
+    out.push(`**Useful:** headline ${tailor.useful.headline}, summary ${tailor.useful.summary}, bullets ${tailor.useful.bullets}`, "");
     for (const [label, list] of [["Rule breaks", tailor.rules], ["Checker flags", tailor.fails], ["Soft flags", tailor.soft]]) {
       out.push(`**${label}:** ${list.length ? "" : "none"}`);
       for (const item of list) out.push(`- ${item}`);
