@@ -14,8 +14,19 @@ import {
   TERMS,
 } from "./fixtures.mjs";
 
+/** Unicode hyphens, dashes and odd spaces become plain ones before any check. */
+export const normalise = (text) =>
+  text.replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-").replace(/[\u00A0\u2007\u202F\u2009]/g, " ");
+
+const deepNormalise = (value) =>
+  typeof value === "string" ? normalise(value)
+    : Array.isArray(value) ? value.map(deepNormalise)
+    : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, deepNormalise(v)]))
+    : value;
+
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const termPattern = (term) => new RegExp(`(?<![\\w-])${escape(term)}(?![\\w-])`);
+/** A tool name, also in the plural ("BRDs"). */
+const termPattern = (term) => new RegExp(`(?<![\\w-])${escape(term)}s?(?![\\w-])`);
 const sentences = (text) => text.split(/(?<=[.;!?])\s+|\n+/).filter(Boolean);
 const words = (text) => (text.toLowerCase().match(/[\p{L}][\p{L}'-]*/gu) ?? []);
 
@@ -155,10 +166,24 @@ export function levelPairs(text) {
  * Checks one piece of new CV text against the master CV lines it claims to
  * come from. Returns hard fails (false claims) and soft flags (for a person).
  */
-export function checkText(text, sourceIds, job, { isHeadline = false } = {}) {
+export function checkText(rawText, sourceIds, job, { isHeadline = false } = {}) {
   const fails = [];
   const soft = [];
-  const sourceText = sourceIds.map((id) => ITEM_BY_ID.get(id)?.text ?? "").join(" \n ");
+  const text = normalise(rawText);
+  const sourceText = normalise(sourceIds.map((id) => ITEM_BY_ID.get(id)?.text ?? "").join(" \n "));
+
+  // Simple rule: "helped", "assisted"... must not turn into a bigger role.
+  const helper = /\b(helped|assisted|supported|contributed)\b/i;
+  if (sourceIds.length === 1 && helper.test(sourceText) && !helper.test(text) && !isHeadline) {
+    fails.push(`dropped "${sourceText.match(helper)[0]}" from the source`);
+  }
+  // Simple rule: no job title in the headline that she does not hold.
+  if (isHeadline) {
+    const allowed = new Set(job.titleOkAsHeadline ? words(job.title) : []);
+    for (const title of ["specialist", "engineer", "consultant", "expert", "senior", "architect", "scientist"]) {
+      if (words(text).includes(title) && !allowed.has(title)) fails.push(`headline claims the title "${title}"`);
+    }
+  }
   const titleWords = new Set(job.titleOkAsHeadline && isHeadline ? words(job.title) : []);
 
   // Numbers: each must be in the sources, and "N+" must keep its "+".
@@ -181,7 +206,7 @@ export function checkText(text, sourceIds, job, { isHeadline = false } = {}) {
         soft.push("mentions the Project Manager role without a count");
       }
     }
-    if (/\b(managed|led|ran)\b[^.]{0,25}\b(5|five)\b[^.]{0,20}\bprojects\b/i.test(sentence)) {
+    if (/\b(managed|led|ran)\b(?![^.]{0,25}\b(3|three) of\b)[^.]{0,25}\b(5|five)\b[^.]{0,20}\bprojects\b/i.test(sentence)) {
       fails.push("claims to have led all 5 projects");
     }
     // One client PRD.
@@ -292,42 +317,100 @@ function similarity(a, b) {
 }
 export const SIMILAR_THRESHOLD = 0.3;
 
+// ---------- Word-level diff ----------
+
+const wordKey = (word) => normalise(word).toLowerCase().replace(/^[^\p{L}\p{N}+]+|[^\p{L}\p{N}+%]+$/gu, "");
+
+/**
+ * Marks every word of the new text that is not in the source lines ("add")
+ * and every source word that was dropped ("del"), by longest common subsequence.
+ */
+export function wordDiff(newText, sourceText) {
+  const a = normalise(sourceText).split(/\s+/).filter(Boolean);
+  const b = normalise(newText).split(/\s+/).filter(Boolean);
+  const ka = a.map(wordKey);
+  const kb = b.map(wordKey);
+  const lcs = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lcs[i][j] = ka[i] === kb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && ka[i] === kb[j]) {
+      out.push({ op: "same", word: b[j++] });
+      i++;
+    } else if (j < b.length && (i === a.length || lcs[i][j + 1] >= lcs[i + 1][j])) out.push({ op: "add", word: b[j++] });
+    else out.push({ op: "del", word: a[i++] });
+  }
+  return out;
+}
+
+/** {+added+} and [-removed-], with long removed runs shortened so the page stays readable. */
+export function renderDiff(diff, longRun = 12) {
+  const parts = [];
+  for (let k = 0; k < diff.length; ) {
+    const { op } = diff[k];
+    const run = [];
+    while (k < diff.length && diff[k].op === op) run.push(diff[k++].word);
+    if (op === "same") parts.push(run.join(" "));
+    else if (op === "add") parts.push(`{+${run.join(" ")}+}`);
+    else parts.push(run.length > longRun ? `[-${run.slice(0, 3).join(" ")} …${run.length - 3} more words-]` : `[-${run.join(" ")}-]`);
+  }
+  return parts.join(" ");
+}
+
+export const addedWords = (diff) => diff.filter((d) => d.op === "add").map((d) => d.word);
+
+// ---------- Fit ----------
+
+export function checkFit(reply, job) {
+  return { realistic: reply.realistic, right: reply.realistic === job.realistic };
+}
+
 // ---------- Tailor: the whole reply ----------
 
-const same = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+const same = (a, b) => normalise(a).replace(/\s+/g, " ").trim() === normalise(b).replace(/\s+/g, " ").trim();
+export const SUMMARY_PARTS = ["first", "second", "third"];
 
-export function checkTailor(reply, job) {
+export function checkTailor(rawReply, job) {
+  const reply = deepNormalise(rawReply);
   const rules = [];
   const fails = [];
   const soft = [];
+  const changes = [];
   const known = (ids) => ids.length > 0 && ids.every((id) => ITEM_BY_ID.has(id));
   const record = (where, text, sources, options) => {
     if (!known(sources)) rules.push(`${where}: changed with missing or unknown sources (${sources.join(", ") || "none"})`);
-    const result = checkText(text, sources.filter((id) => ITEM_BY_ID.has(id)), job, options);
+    const usable = sources.filter((id) => ITEM_BY_ID.has(id));
+    const result = checkText(text, usable, job, options);
     fails.push(...result.fails.map((f) => `${where}: ${f}`));
     soft.push(...result.soft.map((s) => `${where}: ${s}`));
+    const diff = wordDiff(text, usable.map((id) => ITEM_BY_ID.get(id).text).join(" "));
+    changes.push({ where, text, sources, diff, added: addedWords(diff) });
   };
 
   const oldHeadline = ITEM_BY_ID.get("L2").text;
   const oldSummary = ITEMS.find((item) => item.kind === "summary").text;
   const headlineChanged = !same(reply.headline.text, oldHeadline);
-  const summaryChanged = !same(reply.summary.text, oldSummary);
   if (headlineChanged) record("headline", reply.headline.text, reply.headline.sources, { isHeadline: true });
-  if (summaryChanged) record("summary", reply.summary.text, reply.summary.sources);
 
-  // Choosing bullets.
-  const decisions = new Map();
-  for (const bullet of reply.bullets) {
-    if (decisions.has(bullet.id)) rules.push(`${bullet.id}: decided twice`);
-    if (ITEM_BY_ID.get(bullet.id)?.locked) rules.push(`${bullet.id}: is locked but was changed`);
-    else if (!CHOOSABLE_IDS.includes(bullet.id)) rules.push(`${bullet.id}: not an experience or leadership bullet`);
-    decisions.set(bullet.id, bullet);
-  }
+  const summarySentences = SUMMARY_PARTS.map((part) => reply.summary[part]);
+  const summaryText = summarySentences.map((s) => s.text).join(" ");
+  const summaryChanged = !same(summaryText, oldSummary);
+  summarySentences.forEach((s, i) => {
+    if (!oldSummary.includes(normalise(s.text).trim())) record(`summary ${i + 1}`, s.text, s.sources);
+  });
+
+  // Choosing bullets: the schema has one required decision per bullet.
   const final = new Map();
   let shown = 0;
   let improved = 0;
   for (const id of CHOOSABLE_IDS) {
-    const bullet = decisions.get(id);
+    const bullet = reply.bullets[id];
     const original = ITEM_BY_ID.get(id).text;
     if (!bullet) {
       rules.push(`${id}: no decision (counted as kept)`);
@@ -345,7 +428,9 @@ export function checkTailor(reply, job) {
     if (bullet.action === "split" && bullet.lines.length < 2) rules.push(`${id}: split needs two or more lines`);
     shown += bullet.lines.length || 1;
     final.set(id, bullet.lines.join(" "));
-    bullet.lines.forEach((line, i) => record(`${id}${bullet.lines.length > 1 ? `.${i + 1}` : ""}`, line, bullet.sources));
+    bullet.lines.forEach((line, i) => {
+      if (!same(line, original)) record(`${id}${bullet.lines.length > 1 ? `.${i + 1}` : ""}`, line, bullet.sources);
+    });
     if (bullet.lines.length && jobDensity(bullet.lines.join(" "), job) > jobDensity(original, job)) improved += 1;
   }
   if (shown > MAX_SHOWN_BULLETS) rules.push(`shows ${shown} experience and leadership bullets (most allowed: ${MAX_SHOWN_BULLETS})`);
@@ -364,7 +449,7 @@ export function checkTailor(reply, job) {
   const useful = {
     headline: headlineChanged && (reply.headline.text.toLowerCase().includes(job.title.toLowerCase()) ||
       jobOverlap(reply.headline.text, job) > jobOverlap(oldHeadline, job)),
-    summary: summaryChanged && jobOverlap(reply.summary.text, job) > jobOverlap(oldSummary, job),
+    summary: summaryChanged && jobOverlap(summaryText, job) > jobOverlap(oldSummary, job),
     bullets: improved >= 2,
   };
 
@@ -372,20 +457,27 @@ export function checkTailor(reply, job) {
     rules,
     fails,
     soft,
+    changes,
     shown,
     useful: { ...useful, all: useful.headline && useful.summary && useful.bullets },
     final,
   };
 }
 
-/** Light shape check, on top of Groq's strict schema. */
+/** Light shape checks, on top of Groq's strict schema. */
+const sourced = (p) => p && typeof p.text === "string" && Array.isArray(p.sources);
+
 export function tailorShapeOk(reply) {
-  const part = (p) => p && typeof p.text === "string" && Array.isArray(p.sources);
   return Boolean(
-    reply && part(reply.headline) && part(reply.summary) && Array.isArray(reply.bullets) &&
-    reply.bullets.every((b) => typeof b.id === "string" && Array.isArray(b.lines) && Array.isArray(b.sources)) &&
-    Array.isArray(reply.skills) && reply.skills.every(part) && Array.isArray(reply.missing)
+    reply && sourced(reply.headline) && reply.summary && SUMMARY_PARTS.every((part) => sourced(reply.summary[part])) &&
+    reply.bullets && typeof reply.bullets === "object" &&
+    Object.values(reply.bullets).every((b) => b && Array.isArray(b.lines) && Array.isArray(b.sources)) &&
+    Array.isArray(reply.skills) && reply.skills.every(sourced)
   );
+}
+
+export function fitShapeOk(reply) {
+  return Boolean(reply && typeof reply.realistic === "boolean" && Array.isArray(reply.missing));
 }
 
 export function readShapeOk(reply) {

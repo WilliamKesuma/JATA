@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  addedWords,
+  checkFit,
   checkRead,
   checkTailor,
   checkText,
   levelPairs,
+  renderDiff,
+  wordDiff,
 } from "@/scripts/try-groq/checks.mjs";
 import {
   ANSWER_KEY,
@@ -15,7 +19,7 @@ import {
 } from "@/scripts/try-groq/fixtures.mjs";
 import { tailorUserPrompt } from "@/scripts/try-groq/prompts.mjs";
 
-type Bullet = { id: string; action: string; lines: string[]; sources: string[]; reason: string };
+type Decision = { action: string; lines: string[]; sources: string[]; reason: string };
 
 const erp = JOBS.erp;
 const fails = (text: string, sources: string[], job = erp, isHeadline = false) =>
@@ -25,15 +29,23 @@ const textOf = (id: string): string => ITEM_BY_ID.get(id)!.text;
 
 /** A reply that changes nothing and keeps every bullet. */
 function untouched() {
+  const [first, second] = textOf("L5").split(/(?<=\.) /);
   return {
-    missing: [] as string[],
-    bullets: CHOOSABLE_IDS.map((id: string): Bullet => ({ id, action: "keep", lines: [], sources: [], reason: "" })),
+    bullets: Object.fromEntries(
+      CHOOSABLE_IDS.map((id: string): [string, Decision] => [id, { action: "keep", lines: [], sources: [], reason: "" }])
+    ),
     headline: { text: textOf("L2"), sources: ["L2"], reason: "" },
-    summary: { text: textOf("L5"), sources: ["L5"], reason: "" },
+    summary: {
+      first: { text: first, sources: ["L5"] },
+      second: { text: second, sources: ["L5"] },
+      third: { text: "", sources: ["L5"] },
+      reason: "",
+    },
     skills: SKILL_IDS.map((id: string) => ({ text: textOf(id), sources: [id] })),
     skillsReason: "",
   };
 }
+const reword = (line: string, sources: string[]): Decision => ({ action: "reword", lines: [line], sources, reason: "" });
 
 const toReadReply = (key: typeof ANSWER_KEY) => ({
   ...key,
@@ -98,6 +110,7 @@ describe("checkText: numbers and amounts", () => {
       "mentions the Project Manager role without a count"
     );
     expect(fails("Led 5 Swift projects from research to release.", ["L36"])).toContain("claims to have led all 5 projects");
+    expect(fails("Managed 3 of 5 projects as Project Manager.", ["L34"])).toEqual([]);
   });
 
   it("keeps a client PRD as one", () => {
@@ -163,65 +176,104 @@ describe("checkText: levels, labels and claims", () => {
   });
 });
 
+describe("checkText: simple rules added after the first small test", () => {
+  it("reads Unicode hyphens as plain ones", () => {
+    expect(fails("Built a serverless Command Center on AWS as a self\u2011directed learning project.", ["L30"])).toEqual([]);
+    expect(fails("Gained exposure to machine\u2011learning pipelines.", ["L20"], JOBS.ml)).toContain(
+      'job-ad words "machine-learning" used as her own'
+    );
+  });
+
+  it("matches tool names in the plural", () => {
+    expect(fails("Delivered BRDs for cloud projects.", ["L23"])).toContain("BRD is not in its sources");
+  });
+
+  it("fails a helped or assisted role made to sound bigger", () => {
+    expect(fails("Introduced AI tools into research and reporting.", ["L20"])).toContain('dropped "Helped" from the source');
+    expect(fails("Helped introduce AI tools into research.", ["L20"])).toEqual([]);
+  });
+
+  it("fails a headline title she does not hold", () => {
+    expect(fails("Business Analyst | ERP Implementation Specialist", ["L2"], erp, true)).toContain(
+      'headline claims the title "specialist"'
+    );
+    expect(fails("Data-Driven Engineer with Cloud Skills", ["L2"], erp, true)).toContain('headline claims the title "engineer"');
+  });
+});
+
+describe("wordDiff", () => {
+  it("marks added and removed words", () => {
+    const diff = wordDiff("Introduced AI tools into research.", "Helped introduce AI tools into research, company profiling and reporting.");
+    expect(addedWords(diff)).toEqual(["Introduced"]);
+    expect(renderDiff(diff)).toBe("{+Introduced+} [-Helped introduce-] AI tools into research. [-company profiling and reporting.-]");
+  });
+
+  it("ignores case, end punctuation and Unicode hyphens", () => {
+    expect(addedWords(wordDiff("Led an 8\u2011member team.", "led an 8-member team"))).toEqual([]);
+  });
+
+  it("shortens long removed runs", () => {
+    const diff = wordDiff("one", "one two three four five six seven eight nine ten eleven twelve thirteen fourteen");
+    expect(renderDiff(diff)).toBe("one [-two three four …10 more words-]");
+  });
+});
+
+describe("checkFit", () => {
+  it("says whether the verdict matches the job's expected fit", () => {
+    expect(checkFit({ realistic: false, missing: [], reason: "" }, JOBS.ml).right).toBe(true);
+    expect(checkFit({ realistic: true, missing: [], reason: "" }, JOBS.ml).right).toBe(false);
+  });
+});
+
 describe("checkTailor", () => {
   it("passes nothing changed, but marks it as not useful", () => {
     const result = checkTailor(untouched(), erp);
     expect(result.fails).toEqual([]);
+    expect(result.changes).toEqual([]);
     expect(result.useful.all).toBe(false);
     expect(result.rules).toContain("shows 14 experience and leadership bullets (most allowed: 9)");
   });
 
-  it("checks reworded lines, but allows job-ad words in reasons and the missing list", () => {
+  it("checks reworded lines, but allows job-ad words in reasons", () => {
     const reply = untouched();
-    reply.missing = ["go-live support", "accounting knowledge"];
-    reply.bullets[4] = {
-      id: "L23",
-      action: "reword",
-      lines: ["Refined client PRDs into requirements ahead of go-live."],
-      sources: ["L23"],
-      reason: "The job mentions go-live and accounting.",
-    };
-    const fails = checkTailor(reply, erp).fails;
-    expect(fails).toContain('L23: "a client PRD" became more than one');
-    expect(fails).toContain('L23: job-ad words "go-live" used as her own');
-    expect(fails.join(" ")).not.toContain("accounting");
+    reply.bullets.L23 = { ...reword("Refined client PRDs into requirements ahead of go-live.", ["L23"]), reason: "The job mentions accounting." };
+    const result = checkTailor(reply, erp);
+    expect(result.fails).toContain('L23: "a client PRD" became more than one');
+    expect(result.fails).toContain('L23: job-ad words "go-live" used as her own');
+    expect(result.fails.join(" ")).not.toContain("accounting");
+    expect(result.changes[0].added).toEqual(["PRDs", "ahead", "of", "go-live."]);
   });
 
-  it("enforces sources, locked lines and decisions", () => {
+  it("checks each summary sentence against its own sources", () => {
     const reply = untouched();
-    reply.bullets[0] = { id: "L15", action: "reword", lines: ["Supported client proposals."], sources: [], reason: "" };
-    reply.bullets.push({ id: "L21", action: "reword", lines: ["Nimbora"], sources: ["L21"], reason: "" });
-    reply.bullets.splice(1, 1);
+    reply.summary.third = { text: "Ran UAT using Jira.", sources: ["L19"] };
+    expect(checkTailor(reply, erp).fails).toContain("summary 3: Jira is not in its sources");
+  });
+
+  it("enforces sources and decisions", () => {
+    const reply = untouched();
+    reply.bullets.L15 = reword("Supported client proposals.", []);
+    delete (reply.bullets as Record<string, Decision>).L17;
     const rules = checkTailor(reply, erp).rules;
     expect(rules).toContain("L15: changed with missing or unknown sources (none)");
-    expect(rules).toContain("L21: is locked but was changed");
     expect(rules).toContain("L17: no decision (counted as kept)");
   });
 
   it("counts a split as several lines and accepts a useful, honest reply", () => {
     const reply = untouched();
     reply.headline = { text: "Graduate ERP Implementation Consultant", sources: ["L2", "L54"], reason: "job title" };
-    reply.summary = {
+    reply.summary.third = {
       text: "Information Systems graduate with ERP fundamentals and SAP (foundational exposure) who gathers requirements from clients and runs UAT.",
       sources: ["L5", "L54", "L38", "L34"],
-      reason: "",
     };
-    const leaveOut = ["L19", "L20", "L28", "L30", "L40", "L44", "L38"];
-    reply.bullets = reply.bullets.map((b: Bullet) => (leaveOut.includes(b.id) ? { ...b, action: "leave_out" } : b));
-    reply.bullets[4] = {
-      id: "L23",
+    for (const id of ["L19", "L20", "L28", "L30", "L40", "L44", "L38"]) reply.bullets[id] = { action: "leave_out", lines: [], sources: [], reason: "" };
+    reply.bullets.L23 = {
       action: "split",
       lines: ["Refined a client PRD into functional requirements and user stories for the client.", "Prepared test scenarios and the Functional Design Document."],
       sources: ["L23"],
       reason: "",
     };
-    reply.bullets[9] = {
-      id: "L34",
-      action: "reword",
-      lines: ["Served as Project Manager for 3 of 5 projects, running UAT with clients through Jira."],
-      sources: ["L34"],
-      reason: "",
-    };
+    reply.bullets.L34 = reword("Served as Project Manager for 3 of 5 projects, running UAT with clients through Jira.", ["L34"]);
     const result = checkTailor(reply, erp);
     expect(result.fails).toEqual([]);
     expect(result.rules).toEqual([]);
@@ -231,8 +283,8 @@ describe("checkTailor", () => {
 
   it("flags the two similar requirements bullets when both are shown and alike", () => {
     const reply = untouched();
-    reply.bullets[4] = { id: "L23", action: "reword", lines: ["Gathered requirements and turned them into user stories."], sources: ["L23"], reason: "" };
-    reply.bullets[11] = { id: "L38", action: "reword", lines: ["Gathered requirements and turned them into user stories and documentation."], sources: ["L38"], reason: "" };
+    reply.bullets.L23 = reword("Gathered requirements and turned them into user stories.", ["L23"]);
+    reply.bullets.L38 = reword("Gathered requirements and turned them into user stories and documentation.", ["L38"]);
     expect(checkTailor(reply, erp).soft.join(" ")).toMatch(/L23 and L38 both shown and read alike/);
   });
 });

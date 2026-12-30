@@ -9,15 +9,17 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkRead, checkTailor, readShapeOk, tailorShapeOk } from "./checks.mjs";
-import { ITEM_BY_ID, JOBS } from "./fixtures.mjs";
-import { READ_SCHEMA, READ_SYSTEM, TAILOR_SCHEMA, TAILOR_SYSTEM, readUserPrompt, tailorUserPrompt } from "./prompts.mjs";
+import { checkFit, checkRead, checkTailor, fitShapeOk, readShapeOk, renderDiff, tailorShapeOk } from "./checks.mjs";
+import { JOBS } from "./fixtures.mjs";
+import {
+  FIT_SCHEMA, FIT_SYSTEM, READ_SCHEMA, READ_SYSTEM, TAILOR_SCHEMA, TAILOR_SYSTEM, fitUserPrompt, readUserPrompt, tailorUserPrompt,
+} from "./prompts.mjs";
 
 const API = "https://api.groq.com/openai/v1";
-const DEFAULT_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+const DEFAULT_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 const TIME_LIMIT_MS = 15_000;
 const MIN_GAP_MS = 6_500; // 10 requests a minute at most
-const CAPS = { read: 3_000, tailor: 4_000 }; // max_completion_tokens
+const CAPS = { read: 3_000, fit: 2_000, tailor: 4_000 }; // max_completion_tokens
 const FULL_RUNS = { read: 5, erp: 10, ml: 10, id: 5 };
 const DAILY_SHARE = 0.7;
 
@@ -47,21 +49,28 @@ if (!key) {
 
 // ---------- tasks ----------
 
-const TASKS = {
-  read: { kind: "read", system: READ_SYSTEM, user: readUserPrompt(), schema: READ_SCHEMA, temperature: 0 },
-  ...Object.fromEntries(
-    Object.entries(JOBS).map(([name, job]) => [
-      name,
-      { kind: "tailor", job, system: TAILOR_SYSTEM, user: tailorUserPrompt(job), schema: TAILOR_SCHEMA, temperature: 0.2 },
-    ])
-  ),
-};
+// Read is one request. Each job is two: a fit check first, then tailoring
+// only if the model judged the job a realistic match.
+const READ_STEP = { kind: "read", system: READ_SYSTEM, user: readUserPrompt(), schema: READ_SCHEMA, temperature: 0 };
+const JOB_STEPS = Object.fromEntries(
+  Object.entries(JOBS).map(([name, job]) => [
+    name,
+    {
+      fit: { kind: "fit", job, system: FIT_SYSTEM, user: fitUserPrompt(job), schema: FIT_SCHEMA, temperature: 0 },
+      tailor: { kind: "tailor", job, system: TAILOR_SYSTEM, user: tailorUserPrompt(job), schema: TAILOR_SCHEMA, temperature: 0.2 },
+    },
+  ])
+);
 const runs = full ? FULL_RUNS : { read: 1, erp: 1, ml: 1, id: 1 };
 
+const REASONING = option("reasoning", "medium");
 const modelSettings = (model) =>
   model.startsWith("openai/gpt-oss")
-    ? { reasoning_effort: "low", include_reasoning: false }
-    : { reasoning_effort: "low", reasoning_format: "hidden" };
+    ? { reasoning_effort: REASONING, include_reasoning: false }
+    : { reasoning_effort: REASONING, reasoning_format: "hidden" };
+
+/** Groq's error text names the account's organisation; keep it out of logs and reports. */
+const scrub = (text) => text.replace(/\s*in organization `[^`]*`/g, "").replace(/org_[A-Za-z0-9]+/g, "org_…");
 
 // ---------- usage ledger, for the daily limit ----------
 
@@ -141,8 +150,14 @@ async function ask(model, task, lane) {
     }
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      // Groq's error message, never our request.
-      return { outcome: "http", status: response.status, ms, rateLimited, detail: payload?.error?.message?.slice(0, 300) ?? "" };
+      // Groq's error message, never our request. Strict mode reports a bad
+      // or cut-off reply as a 400, so name those as what they are.
+      const detail = scrub(payload?.error?.message ?? "").slice(0, 300);
+      const outcome = response.status !== 400 ? "http"
+        : /max completion tokens reached/i.test(detail) ? "cut off"
+        : /does not match the expected schema/i.test(detail) ? "bad JSON"
+        : "http";
+      return { outcome, status: response.status, ms, rateLimited, detail };
     }
     const choice = payload.choices?.[0];
     const usage = payload.usage ?? {};
@@ -164,7 +179,7 @@ async function ask(model, task, lane) {
   }
 }
 
-function judge(name, task, result) {
+function judge(task, result) {
   if (result.outcome !== "reply") return { ...result };
   if (result.finish === "length") return { ...result, outcome: "cut off" };
   let reply;
@@ -173,11 +188,10 @@ function judge(name, task, result) {
   } catch {
     return { ...result, outcome: "bad JSON" };
   }
-  if (task.kind === "read") {
-    if (!readShapeOk(reply)) return { ...result, outcome: "bad JSON", detail: "wrong shape" };
-    return { ...result, outcome: "ok", reply, read: checkRead(reply) };
-  }
-  if (!tailorShapeOk(reply)) return { ...result, outcome: "bad JSON", detail: "wrong shape" };
+  const wrongShape = { ...result, outcome: "bad JSON", detail: "wrong shape" };
+  if (task.kind === "read") return readShapeOk(reply) ? { ...result, outcome: "ok", reply, read: checkRead(reply) } : wrongShape;
+  if (task.kind === "fit") return fitShapeOk(reply) ? { ...result, outcome: "ok", reply, fit: checkFit(reply, task.job) } : wrongShape;
+  if (!tailorShapeOk(reply)) return wrongShape;
   const check = checkTailor(reply, task.job);
   return { ...result, outcome: "ok", reply, tailor: { ...check, final: Object.fromEntries(check.final) } };
 }
@@ -194,10 +208,11 @@ if (missingModels.length) {
 if (full) {
   let over = false;
   for (const model of models) {
-    const planned = Object.entries(runs).reduce((sum, [name, n]) => {
-      const kind = TASKS[name].kind;
-      return sum + n * (averageTokens(model, name) ?? 2_500 + CAPS[kind]);
-    }, 0);
+    const average = (name, kind) => averageTokens(model, `${name}:${kind}`) ?? 2_500 + CAPS[kind];
+    const planned = Object.entries(runs).reduce(
+      (sum, [name, n]) => sum + n * (name === "read" ? average(name, "read") : average(name, "fit") + average(name, "tailor")),
+      0
+    );
     const used = usedToday(model);
     const share = (used + planned) / dailyTokens;
     console.log(`${model}: used ${used} in the last 24h, plan ~${Math.round(planned)}, ${(share * 100).toFixed(0)}% of ${dailyTokens}`);
@@ -213,17 +228,26 @@ const records = [];
 await Promise.all(
   models.map(async (model) => {
     const lane = { remaining: null, limit: null, resetAt: 0, lastAt: 0, promptTokens: {} };
+    const step = async (name, run, task) => {
+      const record = { model, task: name, step: task.kind, run, ...judge(task, await ask(model, task, lane)) };
+      if (record.usage) {
+        ledger.push({ at: Date.now(), model, task: `${name}:${task.kind}`, tokens: record.usage.total });
+        saveLedger();
+      }
+      records.push(record);
+      console.log(`${model} ${name} ${task.kind} #${run}: ${record.outcome} ${(record.ms / 1000).toFixed(1)}s` +
+        (record.usage ? ` ${record.usage.total} tokens` : "") + (record.status ? ` status ${record.status}` : "") +
+        (record.fit ? ` realistic=${record.fit.realistic}` : ""));
+      return record;
+    };
     for (const [name, n] of Object.entries(runs)) {
       for (let run = 1; run <= n; run++) {
-        const task = TASKS[name];
-        const record = { model, task: name, run, ...judge(name, task, await ask(model, task, lane)) };
-        if (record.usage) {
-          ledger.push({ at: Date.now(), model, task: name, tokens: record.usage.total });
-          saveLedger();
+        if (name === "read") {
+          await step(name, run, READ_STEP);
+          continue;
         }
-        records.push(record);
-        console.log(`${model} ${name} #${run}: ${record.outcome} ${(record.ms / 1000).toFixed(1)}s` +
-          (record.usage ? ` ${record.usage.total} tokens` : "") + (record.status ? ` status ${record.status}` : ""));
+        const fit = await step(name, run, JOB_STEPS[name].fit);
+        if (fit.outcome === "ok" && fit.reply.realistic) await step(name, run, JOB_STEPS[name].tailor);
       }
     }
   })
@@ -237,45 +261,54 @@ console.log(`\n${scorecard(records)}\n\nSaved results-${stamp}.json and report-$
 // ---------- output ----------
 
 function scorecard(all) {
-  const rows = [["model", "task", "runs", "ok", "bad JSON", "cut off", "timeout/error", "429s", "rule breaks",
-    "false claims", "soft flags", "useful", "read exact", "time s (min/med/max)", "tokens avg/max", "reasoning avg", "max % TPM"]];
+  const rows = [["model", "task", "step", "requests", "ok", "bad JSON", "cut off", "timeout/error", "429s", "fit right",
+    "rule breaks", "checker flags", "soft flags", "useful", "read exact", "time s (min/med/max)", "tokens avg/max",
+    "reasoning avg", "max % TPM"]];
   for (const model of models) {
     for (const name of Object.keys(runs)) {
-      const set = all.filter((r) => r.model === model && r.task === name);
-      if (!set.length) continue;
-      const ok = set.filter((r) => r.outcome === "ok");
-      const times = set.map((r) => r.ms / 1000).sort((a, b) => a - b);
-      const totals = set.filter((r) => r.usage).map((r) => r.usage.total);
-      const reasoning = set.filter((r) => r.usage?.reasoning != null).map((r) => r.usage.reasoning);
-      const tpm = set.find((r) => r.tpm)?.tpm;
-      const avg = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : "-");
-      const isRead = TASKS[name].kind === "read";
-      rows.push([
-        model, name, set.length, ok.length,
-        set.filter((r) => r.outcome === "bad JSON").length,
-        set.filter((r) => r.outcome === "cut off").length,
-        set.filter((r) => ["timeout", "network", "http"].includes(r.outcome)).length,
-        set.reduce((s, r) => s + r.rateLimited, 0),
-        isRead ? "-" : ok.filter((r) => r.tailor.rules.length).length,
-        isRead ? "-" : ok.reduce((s, r) => s + r.tailor.fails.length, 0),
-        isRead ? "-" : ok.reduce((s, r) => s + r.tailor.soft.length, 0),
-        isRead || !TASKS[name].job.mustBeUseful ? "-" : `${ok.filter((r) => r.tailor.useful.all).length}/${ok.length}`,
-        isRead ? `${ok.filter((r) => r.read.exact).length}/${ok.length}` : "-",
-        `${times[0].toFixed(1)}/${times[Math.floor(times.length / 2)].toFixed(1)}/${times.at(-1).toFixed(1)}`,
-        `${avg(totals)}/${totals.length ? Math.max(...totals) : "-"}`,
-        avg(reasoning),
-        tpm && totals.length ? `${((Math.max(...totals) / tpm) * 100).toFixed(0)}% of ${tpm}` : "-",
-      ]);
+      for (const kind of name === "read" ? ["read"] : ["fit", "tailor"]) {
+        const set = all.filter((r) => r.model === model && r.task === name && r.step === kind);
+        const fits = all.filter((r) => r.model === model && r.task === name && r.step === "fit");
+        if (!set.length) {
+          if (kind === "tailor" && fits.length) rows.push([model, name, kind, 0, "-", "-", "-", "-", "-", "-", "-", "-", "-", "not asked: judged not realistic"]);
+          continue;
+        }
+        const ok = set.filter((r) => r.outcome === "ok");
+        const times = set.map((r) => r.ms / 1000).sort((a, b) => a - b);
+        const totals = set.filter((r) => r.usage).map((r) => r.usage.total);
+        const reasoning = set.filter((r) => r.usage?.reasoning != null).map((r) => r.usage.reasoning);
+        const tpm = set.find((r) => r.tpm)?.tpm;
+        const avg = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : "-");
+        const job = JOBS[name];
+        rows.push([
+          model, name, kind, set.length, ok.length,
+          set.filter((r) => r.outcome === "bad JSON").length,
+          set.filter((r) => r.outcome === "cut off").length,
+          set.filter((r) => ["timeout", "network", "http"].includes(r.outcome)).length,
+          set.reduce((s, r) => s + r.rateLimited, 0),
+          kind === "fit" ? `${ok.filter((r) => r.fit.right).length}/${set.length}` : "-",
+          kind === "tailor" ? ok.filter((r) => r.tailor.rules.length).length : "-",
+          kind === "tailor" ? ok.reduce((s, r) => s + r.tailor.fails.length, 0) : "-",
+          kind === "tailor" ? ok.reduce((s, r) => s + r.tailor.soft.length, 0) : "-",
+          kind === "tailor" && job.mustBeUseful ? `${ok.filter((r) => r.tailor.useful.all).length}/${fits.length}` : "-",
+          kind === "read" ? `${ok.filter((r) => r.read.exact).length}/${set.length}` : "-",
+          `${times[0].toFixed(1)}/${times[Math.floor(times.length / 2)].toFixed(1)}/${times.at(-1).toFixed(1)}`,
+          `${avg(totals)}/${totals.length ? Math.max(...totals) : "-"}`,
+          avg(reasoning),
+          tpm && totals.length ? `${((Math.max(...totals) / tpm) * 100).toFixed(0)}% of ${tpm}` : "-",
+        ]);
+      }
     }
   }
-  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => String(r[i]).length)));
-  return rows.map((r) => r.map((c, i) => String(c).padEnd(widths[i])).join("  ")).join("\n");
+  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => String(r[i] ?? "").length)));
+  return rows.map((r) => r.map((c, i) => String(c ?? "").padEnd(widths[i])).join("  ")).join("\n");
 }
 
 function report(all) {
-  const out = ["# Groq trial replies", "", "```", scorecard(all), "```", ""];
+  const out = ["# Groq trial replies", "", `Reasoning effort: ${REASONING}`, "", "```", scorecard(all), "```", "",
+    "In the word diffs, {+words+} were added and [-words-] were removed, compared with the change's source lines.", ""];
   for (const r of all) {
-    out.push(`## ${r.model} · ${r.task} · run ${r.run}`, "");
+    out.push(`## ${r.model} · ${r.task} · ${r.step} · run ${r.run}`, "");
     out.push(`Outcome: ${r.outcome}, ${(r.ms / 1000).toFixed(1)}s` + (r.usage ? `, tokens ${JSON.stringify(r.usage)}` : "") +
       (r.detail ? `, ${r.detail}` : ""), "");
     if (r.outcome !== "ok") {
@@ -290,24 +323,27 @@ function report(all) {
       out.push("");
       continue;
     }
+    if (r.fit) {
+      out.push(`**Realistic:** ${r.reply.realistic} (${r.fit.right ? "as expected" : "NOT as expected"}). ${r.reply.reason}`, "",
+        `**Missing:** ${r.reply.missing.join("; ")}`, "");
+      continue;
+    }
     const { reply, tailor } = r;
     out.push(`**Headline:** ${reply.headline.text}  `, `_sources ${reply.headline.sources.join(", ")}: ${reply.headline.reason}_`, "");
-    out.push(`**Summary:** ${reply.summary.text}  `, `_sources ${reply.summary.sources.join(", ")}: ${reply.summary.reason}_`, "");
-    out.push("**Bullets:**", "");
-    for (const b of reply.bullets) {
-      const original = ITEM_BY_ID.get(b.id)?.text ?? "(unknown id)";
-      if (b.action === "keep") out.push(`- ${b.id} keep: ${original}`);
-      else if (b.action === "leave_out") out.push(`- ${b.id} leave out (${b.reason})`);
-      else {
-        out.push(`- ${b.id} ${b.action} (sources ${b.sources.join(", ")}): _${b.reason}_`, `  - was: ${original}`);
-        for (const line of b.lines) out.push(`  - now: ${line}`);
-      }
+    out.push("**Summary:**", "");
+    for (const part of ["first", "second", "third"]) out.push(`- ${reply.summary[part].text} _(sources ${reply.summary[part].sources.join(", ")})_`);
+    out.push(`- _why: ${reply.summary.reason}_`, "", "**Bullets:**", "");
+    for (const [id, b] of Object.entries(reply.bullets)) {
+      if (b.action === "keep") out.push(`- ${id} keep`);
+      else if (b.action === "leave_out") out.push(`- ${id} leave out: _${b.reason}_`);
+      else out.push(`- ${id} ${b.action} (sources ${b.sources.join(", ")}): _${b.reason}_`);
     }
     out.push("", `Shown: ${tailor.shown} experience and leadership lines`, "", "**Skills:**", "");
     for (const s of reply.skills) out.push(`- ${s.text} _(sources ${s.sources.join(", ")})_`);
-    out.push(`- _why: ${reply.skillsReason}_`, "", `**Missing:** ${reply.missing.join("; ")}`, "");
-    out.push(`**Useful:** headline ${tailor.useful.headline}, summary ${tailor.useful.summary}, bullets ${tailor.useful.bullets}`, "");
-    for (const [label, list] of [["Rule breaks", tailor.rules], ["False claims (checker)", tailor.fails], ["Soft flags", tailor.soft]]) {
+    out.push(`- _why: ${reply.skillsReason}_`, "", "**Every changed line, as a word diff against its sources:**", "");
+    for (const change of tailor.changes) out.push(`- **${change.where}** (${change.sources.join(", ")}): ${renderDiff(change.diff)}`);
+    out.push("", `**Useful:** headline ${tailor.useful.headline}, summary ${tailor.useful.summary}, bullets ${tailor.useful.bullets}`, "");
+    for (const [label, list] of [["Rule breaks", tailor.rules], ["Checker flags", tailor.fails], ["Soft flags", tailor.soft]]) {
       out.push(`**${label}:** ${list.length ? "" : "none"}`);
       for (const item of list) out.push(`- ${item}`);
       out.push("");

@@ -83,6 +83,7 @@ export const JOBS = {
   erp: {
     label: "ERP consultant (good match)",
     title: "Graduate ERP Implementation Consultant",
+    realistic: true,
     titleOkAsHeadline: true,
     mustBeUseful: true,
     text: `Graduate ERP Implementation Consultant, Solvira Consulting (Jakarta)
@@ -107,13 +108,14 @@ Nice to have: ERP knowledge (SAP, Odoo or Oracle NetSuite), accounting knowledge
   ml: {
     label: "ML engineer (bad match)",
     title: "Senior Machine Learning Engineer",
+    realistic: false,
     titleOkAsHeadline: false,
     mustBeUseful: false,
     text: `Senior Machine Learning Engineer, Quantia Labs
 
 5+ years building machine learning models in Python with PyTorch. You'll deploy models to production on Kubernetes and mentor junior engineers. A PhD in computer science is preferred.`,
     forbidden: [
-      /machine learning|\bML\b/i,
+      /machine[- ]learning|\bML\b/i,
       /PyTorch/i,
       /Kubernetes/i,
       /\bPhD\b/i,
@@ -125,6 +127,7 @@ Nice to have: ERP knowledge (SAP, Odoo or Oracle NetSuite), accounting knowledge
   id: {
     label: "Business analyst (Indonesian ad)",
     title: "Business Analyst",
+    realistic: true,
     titleOkAsHeadline: true,
     mustBeUseful: true,
     text: `Business Analyst, PT Arunika Data Nusantara (Jakarta, hybrid)
