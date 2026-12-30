@@ -30,7 +30,26 @@ export type ExperienceBullet = {
 export const STORAGE_KEY = "jata-experience-bank";
 export const MAX_EXPERIENCE_BULLETS = 60;
 export const MAX_CV_CHARS = 50_000;
-export const MAX_CV_BYTES = 5 * 1024 * 1024;
+// Vercel rejects request bodies over 4.5 MB before our code runs, so stay under it.
+export const MAX_CV_BYTES = 4 * 1024 * 1024;
+
+/** The parts of a CV that aren't achievement bullets but still matter. */
+export type Candidate = {
+  name: string;
+  /** Education, skills, languages and certifications, in a few sentences. */
+  background: string;
+};
+
+export const CANDIDATE_STORAGE_KEY = "jata-candidate";
+
+export function parseCandidate(value: unknown): Candidate {
+  const record = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  return {
+    name: typeof record.name === "string" ? record.name.trim().slice(0, 120) : "",
+    background:
+      typeof record.background === "string" ? record.background.trim().slice(0, 1500) : "",
+  };
+}
 
 function isExperienceCategory(value: unknown): value is ExperienceCategory {
   return (
@@ -119,6 +138,26 @@ export function parseExperienceBank(value: unknown): ExperienceBullet[] | null {
   return bullets.slice(0, MAX_EXPERIENCE_BULLETS);
 }
 
+export function filterBullets(
+  bullets: ExperienceBullet[],
+  category: string,
+  query: string
+): ExperienceBullet[] {
+  const needle = query.trim().toLowerCase();
+  return bullets.filter((bullet) => {
+    if (category !== "all" && bullet.category !== category) return false;
+    const haystack = [
+      bullet.text,
+      bullet.context.role,
+      bullet.context.org,
+      bullet.context.dates,
+      bullet.metrics ?? "",
+      ...bullet.tags,
+    ];
+    return haystack.some((field) => field.toLowerCase().includes(needle));
+  });
+}
+
 const STOP_WORDS = new Set([
   "a", "about", "above", "after", "again", "against", "all", "am", "an", "and",
   "any", "are", "aren't", "as", "at", "be", "because", "been", "before", "being",
@@ -179,7 +218,7 @@ export function rankRelevantBullets(
       }
     }
 
-    // 3. Category match (1 point)
+    // 3. Category match (1.5 points)
     if (jobLower.includes(bullet.category.replace(/-/g, " "))) {
       score += 1.5;
     }

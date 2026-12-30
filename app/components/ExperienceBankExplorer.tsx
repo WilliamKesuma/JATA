@@ -1,10 +1,29 @@
 "use client";
 
 import { useMemo } from "react";
-import { type ExperienceBullet } from "@/lib/experience";
+import {
+  filterBullets,
+  type ExperienceBullet,
+  type ExperienceCategory,
+} from "@/lib/experience";
+import { textButton } from "./ui";
+
+export const CATEGORY_LABELS: Record<ExperienceCategory, string> = {
+  "cloud-infrastructure": "Cloud",
+  "software-mobile": "Software & mobile",
+  "data-analytics": "Data",
+  "product-operations": "Product & operations",
+  "leadership-management": "Leadership",
+  "speaking-achievements": "Speaking & awards",
+  technical: "Technical",
+};
+
+const STRENGTH_LABELS = { high: "High impact", medium: "Medium impact", low: "Low impact" };
 
 type ExperienceBankExplorerProps = {
   experienceBank: ExperienceBullet[];
+  /** Ids the AI picked for the current job, best match first. */
+  matchedIds: string[];
   searchQuery: string;
   onSearchChange: (query: string) => void;
   selectedCategory: string;
@@ -15,6 +34,7 @@ type ExperienceBankExplorerProps = {
 
 export function ExperienceBankExplorer({
   experienceBank,
+  matchedIds,
   searchQuery,
   onSearchChange,
   selectedCategory,
@@ -22,163 +42,110 @@ export function ExperienceBankExplorer({
   onDeleteBullet,
   onClearAll,
 }: ExperienceBankExplorerProps) {
-  const categories = useMemo(() => {
-    const cats = Array.from(new Set(experienceBank.map((b) => b.category)));
-    return ["all", ...cats];
-  }, [experienceBank]);
+  const categories = useMemo(
+    () => Array.from(new Set(experienceBank.map((bullet) => bullet.category))),
+    [experienceBank]
+  );
 
-  const filteredBullets = useMemo(() => {
-    return experienceBank.filter((bullet) => {
-      const matchesCategory =
-        selectedCategory === "all" || bullet.category === selectedCategory;
-      const matchesSearch =
-        searchQuery.trim() === "" ||
-        bullet.text.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        bullet.context.role.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        bullet.context.org.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        bullet.tags.some((t) => t.toLowerCase().includes(searchQuery.toLowerCase()));
-      return matchesCategory && matchesSearch;
-    });
-  }, [experienceBank, selectedCategory, searchQuery]);
+  // Deleting a category's last bullet removes its filter, so go back to "all".
+  const category = categories.some((c) => c === selectedCategory) ? selectedCategory : "all";
+
+  const filteredBullets = useMemo(
+    () => filterBullets(experienceBank, category, searchQuery),
+    [experienceBank, category, searchQuery]
+  );
+
+  if (experienceBank.length === 0) return null;
+
+  const filters = [
+    { id: "all", label: "All" },
+    ...categories.map((c) => ({ id: c as string, label: CATEGORY_LABELS[c] })),
+  ];
 
   return (
-    <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-5 shadow-xl backdrop-blur-md">
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h2 className="text-sm font-semibold tracking-wide text-zinc-300 uppercase flex items-center gap-2">
-            <svg
-              className="h-4 w-4 text-emerald-400"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"
-              />
-            </svg>
-            Experience Bank
-          </h2>
-          <p className="text-xs text-zinc-500 mt-0.5">
-            {experienceBank.length} structured bullets extracted
-          </p>
-        </div>
-
-        {experienceBank.length > 0 && (
-          <button
-            type="button"
-            onClick={onClearAll}
-            className="text-xs text-zinc-500 hover:text-red-400 transition-colors cursor-pointer"
-          >
-            Clear all
-          </button>
-        )}
+    <section aria-labelledby="bank-heading" className="mt-10">
+      <div className="flex items-baseline justify-between gap-4">
+        <h2 id="bank-heading" className="text-xl font-bold">
+          Your experience{" "}
+          <span className="font-normal text-muted">({experienceBank.length})</span>
+        </h2>
+        <button type="button" onClick={onClearAll} className={textButton}>
+          Clear all
+        </button>
       </div>
 
-      {experienceBank.length > 0 ? (
-        <div className="space-y-3">
-          {/* Search & Filter */}
-          <div className="space-y-2">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search keywords, roles, tags..."
-              className="w-full rounded-lg bg-zinc-950/80 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-indigo-500/60"
-            />
+      <input
+        type="search"
+        aria-label="Search your experience"
+        value={searchQuery}
+        onChange={(event) => onSearchChange(event.target.value)}
+        placeholder="Search roles, skills or numbers"
+        className="mt-4 h-11 w-full rounded-md border border-line bg-white px-3 placeholder:text-muted"
+      />
 
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => onCategorySelect(cat)}
-                  className={`text-[11px] px-2.5 py-1 rounded-md capitalize font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                    selectedCategory === cat
-                      ? "bg-indigo-600 text-white"
-                      : "bg-zinc-800/80 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {filters.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={category === id}
+            onClick={() => onCategorySelect(id)}
+            className={`cursor-pointer rounded-full border px-3 py-1 text-sm font-medium transition-colors ${
+              category === id
+                ? "border-ink bg-ink text-white"
+                : "border-line bg-white text-muted hover:border-ink hover:text-ink"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
-          {/* Bullet Cards Scroll Area */}
-          <div className="max-h-[520px] overflow-y-auto pr-1 space-y-2.5">
-            {filteredBullets.map((bullet) => (
-              <div
-                key={bullet.id}
-                className="group relative rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3.5 hover:border-zinc-700 transition-all text-xs"
-              >
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-medium capitalize text-[10px]">
-                      {bullet.category}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                        bullet.strength === "high"
-                          ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                          : bullet.strength === "medium"
-                            ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                            : "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20"
-                      }`}
-                    >
-                      {bullet.strength}
+      <ul
+        tabIndex={0}
+        aria-label="Experience list"
+        className="mt-4 max-h-[26rem] overflow-y-auto divide-y divide-line border-y border-line bg-white lg:max-h-[64rem]"
+      >
+        {filteredBullets.map((bullet) => {
+          const rank = matchedIds.indexOf(bullet.id) + 1;
+          return (
+            <li key={bullet.id} className={`py-4 pr-2 pl-6 ${rank ? "matched" : ""}`}>
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="leading-relaxed">{bullet.text}</p>
+                  <p className="mt-1.5 text-sm text-muted">
+                    {[bullet.context.role, bullet.context.org].filter(Boolean).join(", ")}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                    {rank > 0 && (
+                      <span className="rounded-sm bg-tape px-1.5 font-semibold">Match {rank}</span>
+                    )}
+                    {bullet.metrics && (
+                      <span className="font-semibold text-chalk">{bullet.metrics}</span>
+                    )}
+                    <span className={bullet.strength === "high" ? "font-medium" : "text-muted"}>
+                      {STRENGTH_LABELS[bullet.strength]}
                     </span>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onDeleteBullet(bullet.id)}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 transition-all text-[11px] p-1 cursor-pointer"
-                    title="Delete bullet"
-                  >
-                    ✕
-                  </button>
                 </div>
-
-                <p className="text-zinc-200 leading-relaxed font-normal">
-                  {bullet.text}
-                </p>
-
-                <div className="mt-2.5 pt-2 border-t border-zinc-800/60 flex items-center justify-between text-[11px] text-zinc-500">
-                  <span className="truncate max-w-[200px]">
-                    {bullet.context.role} • {bullet.context.org}
-                  </span>
-                  {bullet.metrics && (
-                    <span className="text-emerald-400/90 font-medium truncate max-w-[140px]">
-                      📈 {bullet.metrics}
-                    </span>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => onDeleteBullet(bullet.id)}
+                  aria-label={`Delete: ${bullet.text}`}
+                  className="grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-md text-xl text-muted transition-colors hover:bg-pane hover:text-alert"
+                >
+                  <span aria-hidden>×</span>
+                </button>
               </div>
-            ))}
-
-            {filteredBullets.length === 0 && (
-              <p className="text-center py-6 text-xs text-zinc-500">
-                No bullets match the filter query.
-              </p>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="text-center py-10 px-4 border border-dashed border-zinc-800 rounded-xl bg-zinc-950/20">
-          <div className="h-10 w-10 mx-auto rounded-full bg-zinc-800/50 flex items-center justify-center text-zinc-600 mb-2">
-            📁
-          </div>
-          <p className="text-xs text-zinc-400 font-medium">
-            No experience bullets in bank yet
-          </p>
-          <p className="text-[11px] text-zinc-600 mt-1">
-            Upload your CV above to automatically extract tailored bullet points.
-          </p>
-        </div>
-      )}
+            </li>
+          );
+        })}
+        {filteredBullets.length === 0 && (
+          <li className="px-6 py-8 text-muted">
+            Nothing matches that search. Try another word or filter.
+          </li>
+        )}
+      </ul>
     </section>
   );
 }

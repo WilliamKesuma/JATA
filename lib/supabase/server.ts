@@ -31,3 +31,16 @@ export async function createServerSupabaseClient() {
     }
   );
 }
+
+/** The signed-in user's id, or null for guests and whenever auth is unavailable. */
+export async function getSignedInUserId(): Promise<string | null> {
+  try {
+    const supabase = await createServerSupabaseClient();
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getUser();
+    return data.user?.id ?? null;
+  } catch (error) {
+    console.error("Could not check the signed-in user:", error);
+    return null;
+  }
+}
