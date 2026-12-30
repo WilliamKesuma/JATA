@@ -3,62 +3,22 @@
 import { FormEvent, useEffect, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import {
+  CANDIDATE_STORAGE_KEY,
+  MAX_CV_BYTES,
   STORAGE_KEY,
+  parseCandidate,
   parseExperienceBank,
+  type Candidate,
   type ExperienceBullet,
 } from "@/lib/experience";
 import { createClient } from "@/lib/supabase/client";
+import { toTailorResult, type TailorResult } from "@/lib/tailor";
 import { Header } from "./components/Header";
-import { ErrorBanner } from "./components/ErrorBanner";
 import { CvUploadCard } from "./components/CvUploadCard";
 import { ExperienceBankExplorer } from "./components/ExperienceBankExplorer";
 import { JobDescriptionInput } from "./components/JobDescriptionInput";
 import { TailorOutputCard } from "./components/TailorOutputCard";
 import { AuthModal } from "./components/AuthModal";
-import { type ActiveTab, type TailorResult } from "./components/types";
-
-function stripMarkdownFences(text: string): string {
-  return text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
-}
-
-function isTailorResult(value: unknown): value is TailorResult {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-
-  const record = value as Record<string, unknown>;
-  return (
-    typeof record.summary === "string" &&
-    typeof record.coverEmail === "string" &&
-    Array.isArray(record.selectedBulletIds) &&
-    record.selectedBulletIds.every((id) => typeof id === "string")
-  );
-}
-
-function parseTailorResponse(payload: unknown): TailorResult {
-  if (!payload || typeof payload !== "object") {
-    throw new Error("Unexpected response structure");
-  }
-
-  const record = payload as Record<string, unknown>;
-
-  if (typeof record.result === "string") {
-    const parsed: unknown = JSON.parse(stripMarkdownFences(record.result));
-    if (!isTailorResult(parsed)) {
-      throw new Error("Invalid tailor result structure");
-    }
-    return parsed;
-  }
-
-  if (isTailorResult(record)) {
-    return record;
-  }
-
-  throw new Error("Invalid tailor result structure");
-}
 
 function readApiError(payload: unknown, fallback: string): string {
   if (
@@ -72,6 +32,22 @@ function readApiError(payload: unknown, fallback: string): string {
   return fallback;
 }
 
+async function postForJson(url: string, init: RequestInit, fallback: string) {
+  let response: Response;
+  try {
+    response = await fetch(url, { method: "POST", ...init });
+  } catch {
+    throw new Error("Couldn't reach JATA. Check your connection and try again.");
+  }
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(readApiError(payload, fallback));
+  }
+  return payload;
+}
+
+const NO_CANDIDATE: Candidate = { name: "", background: "" };
+
 export default function Home() {
   const [jobDescription, setJobDescription] = useState("");
   const [cvFile, setCvFile] = useState<File | null>(null);
@@ -79,11 +55,12 @@ export default function Home() {
   const [hasHydrated, setHasHydrated] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [cvError, setCvError] = useState<string | null>(null);
+  const [tailorError, setTailorError] = useState<string | null>(null);
+  const [candidate, setCandidate] = useState<Candidate>(NO_CANDIDATE);
   const [result, setResult] = useState<TailorResult | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<ActiveTab>("summary");
   const [user, setUser] = useState<User | null>(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
 
@@ -121,6 +98,9 @@ export default function Home() {
           const restored = parseExperienceBank(JSON.parse(raw));
           if (restored && restored.length > 0) {
             setExperienceBank(restored);
+            setCandidate(
+              parseCandidate(JSON.parse(sessionStorage.getItem(CANDIDATE_STORAGE_KEY) ?? "null"))
+            );
           }
         }
 
@@ -144,7 +124,8 @@ export default function Home() {
       return;
     }
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(experienceBank));
-  }, [experienceBank, hasHydrated]);
+    sessionStorage.setItem(CANDIDATE_STORAGE_KEY, JSON.stringify(candidate));
+  }, [experienceBank, candidate, hasHydrated]);
 
   // When user logs in, load cloud saved CVs if available
   useEffect(() => {
@@ -167,76 +148,52 @@ export default function Home() {
       });
   }, [user]);
 
+  function chooseCv(file: File | null) {
+    const tooBig = file !== null && file.size > MAX_CV_BYTES;
+    setCvFile(tooBig ? null : file);
+    setCvError(tooBig ? "That file is over 4 MB. Try a smaller PDF, or a DOCX or TXT version." : null);
+  }
+
   async function handleImportCv(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
+    if (!cvFile) return;
 
-    if (!cvFile) {
-      setError("Please select a PDF, DOCX, or TXT file first.");
-      return;
-    }
-
+    setCvError(null);
     setIsParsing(true);
 
     try {
       const formData = new FormData();
       formData.append("cv", cvFile);
+      const payload = (await postForJson(
+        "/api/parse-cv",
+        { body: formData },
+        "We couldn't read that CV. Please try again."
+      )) as { bullets?: unknown; candidate?: unknown } | null;
 
-      const response = await fetch("/api/parse-cv", {
-        method: "POST",
-        body: formData,
-      });
-      const payload: unknown = await response.json().catch(() => null);
-
-      if (response.status === 429 || response.status === 503) {
-        throw new Error(
-          readApiError(
-            payload,
-            "Service temporarily at capacity. Please try again in a few moments."
-          )
-        );
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          readApiError(
-            payload,
-            `Server returned error (${response.status}). Please try again.`
-          )
-        );
-      }
-
-      const bullets =
-        payload && typeof payload === "object" && "bullets" in payload
-          ? parseExperienceBank(payload.bullets)
-          : null;
-
+      const bullets = parseExperienceBank(payload?.bullets);
       if (!bullets || bullets.length === 0) {
-        throw new Error(
-          "No structured experience bullets could be extracted from that CV."
-        );
+        throw new Error("We couldn't find any work experience in that file.");
       }
 
       setExperienceBank(bullets);
+      setCandidate(parseCandidate(payload?.candidate));
       setResult(null);
+      setCvFile(null);
+      setSelectedCategory("all");
+      setSearchQuery("");
 
-      // If logged in, automatically save to cloud
       if (user) {
-        const supabase = createClient();
-        if (supabase) {
-          await supabase.from("saved_cvs").insert({
-            user_id: user.id,
-            title: cvFile.name.replace(/\.[^/.]+$/, ""),
-            bullets,
-          });
+        const saved = await createClient()?.from("saved_cvs").insert({
+          user_id: user.id,
+          title: cvFile.name.replace(/\.[^/.]+$/, ""),
+          bullets,
+        });
+        if (saved?.error) {
+          setCvError("Your CV is ready to use, but it couldn't be saved to your account.");
         }
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "An unexpected error occurred while parsing the CV."
-      );
+      setCvError(err instanceof Error ? err.message : "We couldn't read that CV.");
     } finally {
       setIsParsing(false);
     }
@@ -247,163 +204,118 @@ export default function Home() {
   }
 
   function clearAllBullets() {
-    if (confirm("Are you sure you want to clear your experience bank?")) {
+    if (confirm("Clear your CV and start again?")) {
       setExperienceBank([]);
+      setCandidate(NO_CANDIDATE);
       setResult(null);
       setCvFile(null);
-      sessionStorage.removeItem(STORAGE_KEY);
-      localStorage.removeItem(STORAGE_KEY);
     }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
+    const description = jobDescription.trim();
+    if (!description || experienceBank.length === 0) return;
 
-    if (experienceBank.length === 0) {
-      setError("Import a CV first so we have your experience bank to tailor from.");
-      return;
-    }
-
-    const trimmedDescription = jobDescription.trim();
-    if (!trimmedDescription) {
-      setError("Please paste a job description first.");
-      return;
-    }
-
-    if (trimmedDescription.length > 8000) {
-      setError("Job descriptions are limited to 8,000 characters.");
-      return;
-    }
-
+    setTailorError(null);
     setIsLoading(true);
 
     try {
-      const response = await fetch("/api/tailor", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jobDescription: trimmedDescription,
-          experienceBank,
-        }),
-      });
-
-      const payload: unknown = await response.json().catch(() => null);
-
-      if (response.status === 429 || response.status === 503) {
-        throw new Error(
-          readApiError(
-            payload,
-            "Service temporarily at capacity. Please try again shortly."
-          )
-        );
+      const payload = await postForJson(
+        "/api/tailor",
+        {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jobDescription: description, experienceBank, candidate }),
+        },
+        "We couldn't tailor this one. Please try again."
+      );
+      const tailored = toTailorResult(
+        payload,
+        experienceBank.map((bullet) => bullet.id)
+      );
+      if (!tailored) {
+        throw new Error("The AI's reply came back incomplete. Please try again.");
       }
+      setResult(tailored);
 
-      if (!response.ok) {
-        throw new Error(
-          readApiError(
-            payload,
-            `Failed to tailor application (${response.status}). Please try again.`
-          )
-        );
-      }
-
-      try {
-        const tailored = parseTailorResponse(payload);
-        setResult(tailored);
-        setActiveTab("summary");
-
-        // If logged in, log to cloud history
-        if (user) {
-          const supabase = createClient();
-          if (supabase) {
-            await supabase.from("tailored_history").insert({
-              user_id: user.id,
-              job_description: trimmedDescription,
-              summary: tailored.summary,
-              cover_email: tailored.coverEmail,
-              selected_bullet_ids: tailored.selectedBulletIds,
-            });
-          }
-        }
-      } catch {
-        throw new Error("Could not parse tailoring result. Please try again.");
+      if (user) {
+        await createClient()?.from("tailored_history").insert({
+          user_id: user.id,
+          job_description: description,
+          summary: tailored.summary,
+          cover_email: tailored.coverEmail,
+          selected_bullet_ids: tailored.selectedBulletIds,
+        });
       }
     } catch (err) {
-      setResult(null);
-      setError(
-        err instanceof Error
-          ? err.message
-          : "An unexpected error occurred during tailoring."
-      );
+      setTailorError(err instanceof Error ? err.message : "We couldn't tailor this one.");
     } finally {
       setIsLoading(false);
     }
   }
 
+  const bulletsById = new Map(experienceBank.map((bullet) => [bullet.id, bullet]));
+  const matchedBullets = (result?.selectedBulletIds ?? []).flatMap(
+    (id) => bulletsById.get(id) ?? []
+  );
+  const hasBank = experienceBank.length > 0;
+
   return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 flex flex-col selection:bg-indigo-500 selection:text-white">
-      <Header
-        bulletCount={experienceBank.length}
-        user={user}
-        onOpenAuth={() => setIsAuthOpen(true)}
-        onSignOut={() => setUser(null)}
-      />
+    <div className="flex min-h-dvh flex-col">
+      <Header user={user} onOpenAuth={() => setIsAuthOpen(true)} onSignOut={() => setUser(null)} />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
-        {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
+      <main className="grid flex-1 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <div className="bg-pane px-5 py-8 lg:px-10 lg:py-10">
+          <CvUploadCard
+            cvFile={cvFile}
+            onFileChange={chooseCv}
+            onSubmit={handleImportCv}
+            isParsing={isParsing}
+            hasBank={hasBank}
+            error={cvError}
+          />
+          <ExperienceBankExplorer
+            experienceBank={experienceBank}
+            matchedIds={matchedBullets.map((bullet) => bullet.id)}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            selectedCategory={selectedCategory}
+            onCategorySelect={setSelectedCategory}
+            onDeleteBullet={deleteBullet}
+            onClearAll={clearAllBullets}
+          />
+        </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-          {/* LEFT PANEL: CV Import & Experience Bank (5 Columns) */}
-          <div className="lg:col-span-5 space-y-6">
-            <CvUploadCard
-              cvFile={cvFile}
-              onFileChange={setCvFile}
-              onSubmit={handleImportCv}
-              isParsing={isParsing}
-            />
-
-            <ExperienceBankExplorer
-              experienceBank={experienceBank}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              selectedCategory={selectedCategory}
-              onCategorySelect={setSelectedCategory}
-              onDeleteBullet={deleteBullet}
-              onClearAll={clearAllBullets}
-            />
-          </div>
-
-          {/* RIGHT PANEL: Job Description & Tailoring Output (7 Columns) */}
-          <div className="lg:col-span-7 space-y-6">
+        <div className="px-5 py-8 lg:px-10 lg:py-10">
+          <div className="max-w-3xl">
             <JobDescriptionInput
               jobDescription={jobDescription}
               onJobDescriptionChange={setJobDescription}
               onSubmit={handleSubmit}
               isLoading={isLoading}
               isParsing={isParsing}
-              bulletCount={experienceBank.length}
+              hasBank={hasBank}
+              error={tailorError}
             />
-
-            <TailorOutputCard
-              result={result}
-              experienceBank={experienceBank}
-              activeTab={activeTab}
-              onTabChange={setActiveTab}
-              onError={setError}
-            />
+            <TailorOutputCard result={result} matchedBullets={matchedBullets} />
           </div>
         </div>
       </main>
+
+      <footer className="border-t border-line px-5 py-4 text-sm text-muted lg:px-10">
+        Your CV is sent to Google Gemini to be read.{" "}
+        {user
+          ? "The experience it finds is saved to your account."
+          : "The experience it finds stays in this browser tab until you close it. Guests get 10 AI requests an hour."}
+      </footer>
 
       <AuthModal
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}
         onSuccess={() => {
-          const supabase = createClient();
-          if (supabase) {
-            supabase.auth.getUser().then(({ data }) => setUser(data.user));
-          }
+          createClient()
+            ?.auth.getUser()
+            .then(({ data }) => setUser(data.user));
         }}
       />
     </div>
