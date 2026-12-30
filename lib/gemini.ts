@@ -18,7 +18,7 @@ export const GEMINI_MODELS: { model: string; thinking?: ThinkingLevel }[] = [
 /** Limits in milliseconds. The total stays under Vercel's 60 seconds per request. */
 export const GEMINI_LIMITS = {
   total: 54_000,
-  /** How long a model may go quiet. One that keeps writing is never cut off early. */
+  /** How long a model may go quiet. One that keeps thinking or writing is left alone. */
   silence: 15_000,
   /** Not worth starting an attempt with less time than this. */
   minAttempt: 5_000,
@@ -63,6 +63,7 @@ async function readReply(
     });
     let text = "";
     for await (const chunk of stream) {
+      // Thinking notes arrive as chunks too. They reset the timer but are not in `text`.
       text += chunk.text ?? "";
       waitForMore();
     }
@@ -98,8 +99,11 @@ export async function* generateJson<T>(
             ...params,
             model,
             config: {
+              // A request that sets its own thinking level wins over the model's.
+              ...(thinking && {
+                thinkingConfig: { thinkingLevel: thinking, includeThoughts: true },
+              }),
               ...params.config,
-              ...(thinking && { thinkingConfig: { thinkingLevel: thinking } }),
             },
           },
           deadline
