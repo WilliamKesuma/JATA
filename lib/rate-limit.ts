@@ -4,198 +4,162 @@ export const IP_LIMIT_PER_HOUR = 10;
 export const USER_LIMIT_PER_DAY = 25;
 export const GLOBAL_LIMIT_PER_DAY = 150;
 export const MIN_INTERVAL_MS = 10_000;
-export const MAX_JOB_DESCRIPTION_CHARS = 8000;
+
+const HOUR_SECONDS = 60 * 60;
+const DAY_SECONDS = 24 * HOUR_SECONDS;
+const REDIS_TIMEOUT_MS = 1_500;
+
+export type RateLimitAction = "parse" | "tailor";
 
 export type RateLimitDecision =
   | { ok: true }
-  | { ok: false; status: 429 | 503; message: string };
+  | { ok: false; status: 429; message: string };
 
-const memoryHour = new Map<string, number[]>();
-const memoryCooldown = new Map<string, number>();
-const memoryUserDay = new Map<string, { start: number; count: number }>();
-let memoryDay: { start: number; count: number } = { start: 0, count: 0 };
+/** The two operations the limiter needs. Redis and memory both provide them. */
+type CounterStore = {
+  /** Claims a key for `ttlMs`. Returns false if someone already holds it. */
+  claim(key: string, ttlMs: number): Promise<boolean>;
+  /** Adds one to a counter that resets `ttlSeconds` after its first hit. */
+  increment(key: string, ttlSeconds: number): Promise<number>;
+};
 
-function hasUpstash(): boolean {
-  return Boolean(
-    process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
-  );
+function deny(message: string): RateLimitDecision {
+  return { ok: false, status: 429, message };
 }
 
 function getClientIp(request: Request): string {
   const candidates = [
     request.headers.get("x-vercel-forwarded-for")?.split(",").pop()?.trim(),
     request.headers.get("x-real-ip")?.trim(),
-    request.headers.get("cf-connecting-ip")?.trim(),
     request.headers.get("x-forwarded-for")?.split(",").pop()?.trim(),
   ];
 
-  for (const value of candidates) {
-    if (value && isIP(value)) {
-      return value;
-    }
-  }
-
-  return "127.0.0.1";
+  return candidates.find((value) => value && isIP(value)) ?? "127.0.0.1";
 }
 
-async function upstash(command: (string | number)[]): Promise<unknown> {
-  const response = await fetch(process.env.UPSTASH_REDIS_REST_URL as string, {
+async function redisPipeline(commands: (string | number)[][]): Promise<unknown[]> {
+  const response = await fetch(`${process.env.UPSTASH_REDIS_REST_URL}/pipeline`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(command),
+    body: JSON.stringify(commands),
+    signal: AbortSignal.timeout(REDIS_TIMEOUT_MS),
   });
 
-  const payload = (await response.json()) as { result?: unknown; error?: string };
-  if (!response.ok || payload.error) {
-    throw new Error(payload.error ?? "Upstash request failed");
+  if (!response.ok) {
+    throw new Error(`Redis responded with ${response.status}`);
   }
 
-  return payload.result;
+  const replies = (await response.json()) as { result?: unknown; error?: string }[];
+  return replies.map((reply) => {
+    if (reply.error) {
+      throw new Error(reply.error);
+    }
+    return reply.result;
+  });
 }
 
-function checkMemory(ip: string, userId?: string): RateLimitDecision {
+const redisStore: CounterStore = {
+  async claim(key, ttlMs) {
+    const [reply] = await redisPipeline([["SET", key, "1", "PX", ttlMs, "NX"]]);
+    return reply === "OK";
+  },
+  async increment(key, ttlSeconds) {
+    // Creating the key with its expiry first means a counter can never get
+    // stuck without one.
+    const [, count] = await redisPipeline([
+      ["SET", key, 0, "EX", ttlSeconds, "NX"],
+      ["INCR", key],
+    ]);
+    return Number(count);
+  },
+};
+
+const memory = new Map<string, { value: number; expiresAt: number }>();
+
+function readMemory(key: string) {
   const now = Date.now();
-  const trackingKey = userId ? `user:${userId}` : ip;
-
-  const cooldownUntil = memoryCooldown.get(trackingKey) ?? 0;
-  if (cooldownUntil > now) {
-    return {
-      ok: false,
-      status: 429,
-      message: "Please wait a few seconds before generating again.",
-    };
-  }
-
-  if (userId) {
-    const userUsage = memoryUserDay.get(userId) ?? { start: now, count: 0 };
-    const dayStart = now - 24 * 60 * 60 * 1000;
-    if (userUsage.start < dayStart) {
-      userUsage.start = now;
-      userUsage.count = 0;
+  if (memory.size > 5_000) {
+    for (const [storedKey, entry] of memory) {
+      if (entry.expiresAt <= now) memory.delete(storedKey);
     }
-    if (userUsage.count >= USER_LIMIT_PER_DAY) {
-      return {
-        ok: false,
-        status: 429,
-        message: `You have reached your daily quota (${USER_LIMIT_PER_DAY} generations/day). Quota resets tomorrow.`,
-      };
+  }
+  const entry = memory.get(key);
+  return entry && entry.expiresAt > now ? entry : null;
+}
+
+const memoryStore: CounterStore = {
+  async claim(key, ttlMs) {
+    if (readMemory(key)) return false;
+    memory.set(key, { value: 1, expiresAt: Date.now() + ttlMs });
+    return true;
+  },
+  async increment(key, ttlSeconds) {
+    const entry = readMemory(key) ?? {
+      value: 0,
+      expiresAt: Date.now() + ttlSeconds * 1000,
+    };
+    entry.value += 1;
+    memory.set(key, entry);
+    return entry.value;
+  },
+};
+
+async function check(
+  store: CounterStore,
+  visitor: string,
+  action: RateLimitAction,
+  signedIn: boolean
+): Promise<RateLimitDecision> {
+  if (!(await store.claim(`jata:cooldown:${action}:${visitor}`, MIN_INTERVAL_MS))) {
+    return deny("Please wait a few seconds before trying again.");
+  }
+
+  if (signedIn) {
+    const used = await store.increment(`jata:day:${visitor}`, DAY_SECONDS);
+    if (used > USER_LIMIT_PER_DAY) {
+      return deny(`You've used all ${USER_LIMIT_PER_DAY} of today's AI requests. Try again tomorrow.`);
     }
-    userUsage.count += 1;
-    memoryUserDay.set(userId, userUsage);
-    memoryCooldown.set(trackingKey, now + MIN_INTERVAL_MS);
-    return { ok: true };
+  } else {
+    const used = await store.increment(`jata:hour:${visitor}`, HOUR_SECONDS);
+    if (used > IP_LIMIT_PER_HOUR) {
+      return deny(`You've used all ${IP_LIMIT_PER_HOUR} AI requests for this hour. Try again later.`);
+    }
   }
 
-  const hourStart = now - 60 * 60 * 1000;
-  const hourHits = (memoryHour.get(ip) ?? []).filter((time) => time > hourStart);
-  if (hourHits.length >= IP_LIMIT_PER_HOUR) {
-    memoryHour.set(ip, hourHits);
-    return {
-      ok: false,
-      status: 429,
-      message: `This demo allows ${IP_LIMIT_PER_HOUR} generations per hour per visitor. Sign in for a larger quota!`,
-    };
+  // The daily cap covers everyone, so the Gemini bill has a ceiling.
+  const total = await store.increment("jata:day:all", DAY_SECONDS);
+  if (total > GLOBAL_LIMIT_PER_DAY) {
+    return deny("This demo has reached today's limit. Please try again tomorrow.");
   }
 
-  const dayStart = now - 24 * 60 * 60 * 1000;
-  if (memoryDay.start < dayStart) {
-    memoryDay = { start: now, count: 0 };
-  }
-  if (memoryDay.count >= GLOBAL_LIMIT_PER_DAY) {
-    return {
-      ok: false,
-      status: 429,
-      message:
-        "This public demo has reached today's generation limit. Please try again tomorrow.",
-    };
-  }
-
-  hourHits.push(now);
-  memoryHour.set(ip, hourHits);
-  memoryDay.count += 1;
-  memoryCooldown.set(trackingKey, now + MIN_INTERVAL_MS);
   return { ok: true };
 }
 
-async function checkRedis(ip: string, userId?: string): Promise<RateLimitDecision> {
-  const cooldownKey = userId ? `jata:cd:user:${userId}` : `jata:cd:${ip}`;
-  const dayKey = "jata:global:day";
-
-  const coolingDown = await upstash(["GET", cooldownKey]);
-  if (coolingDown) {
-    return {
-      ok: false,
-      status: 429,
-      message: "Please wait a few seconds before generating again.",
-    };
-  }
-
-  if (userId) {
-    const userKey = `jata:user:${userId}:day`;
-    const userCount = Number(await upstash(["INCR", userKey]));
-    if (userCount === 1) {
-      await upstash(["EXPIRE", userKey, 86400]);
-    }
-    if (userCount > USER_LIMIT_PER_DAY) {
-      return {
-        ok: false,
-        status: 429,
-        message: `You have reached your daily quota (${USER_LIMIT_PER_DAY} generations/day). Quota resets tomorrow.`,
-      };
-    }
-    await upstash(["SET", cooldownKey, "1", "PX", MIN_INTERVAL_MS]);
-    return { ok: true };
-  }
-
-  const hourKey = `jata:ip:${ip}`;
-  const ipCount = Number(await upstash(["INCR", hourKey]));
-  if (ipCount === 1) {
-    await upstash(["EXPIRE", hourKey, 3600]);
-  }
-  if (ipCount > IP_LIMIT_PER_HOUR) {
-    return {
-      ok: false,
-      status: 429,
-      message: `This demo allows ${IP_LIMIT_PER_HOUR} generations per hour per visitor. Sign in for a larger quota!`,
-    };
-  }
-
-  const globalCount = Number(await upstash(["INCR", dayKey]));
-  if (globalCount === 1) {
-    await upstash(["EXPIRE", dayKey, 86400]);
-  }
-  if (globalCount > GLOBAL_LIMIT_PER_DAY) {
-    return {
-      ok: false,
-      status: 429,
-      message:
-        "This public demo has reached today's generation limit. Please try again tomorrow.",
-    };
-  }
-
-  await upstash(["SET", cooldownKey, "1", "PX", MIN_INTERVAL_MS]);
-  return { ok: true };
-}
-
+/**
+ * Counts one AI request and says whether it may go ahead.
+ *
+ * Redis is the shared counter across Vercel instances. If it is missing or
+ * unreachable, the app keeps working on per-instance memory: weaker limits are
+ * better than a site that is down.
+ */
 export async function enforceRateLimit(
   request: Request,
-  userId?: string
+  action: RateLimitAction,
+  userId?: string | null
 ): Promise<RateLimitDecision> {
-  const ip = getClientIp(request);
+  const visitor = userId ? `user:${userId}` : `ip:${getClientIp(request)}`;
+  const signedIn = Boolean(userId);
 
-  if (hasUpstash()) {
-    return checkRedis(ip, userId);
+  if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
+    try {
+      return await check(redisStore, visitor, action, signedIn);
+    } catch (error) {
+      console.error("Redis is unreachable, using in-memory rate limits:", error);
+    }
   }
 
-  if (process.env.NODE_ENV === "production") {
-    console.warn(
-      "[Security Warning] UPSTASH_REDIS_REST_URL is not set. In-memory rate limiting is ineffective in multi-instance or serverless environments."
-    );
-  }
-
-  // Gracefully fallback to in-memory rate limiting
-  return checkMemory(ip, userId);
+  return check(memoryStore, visitor, action, signedIn);
 }
