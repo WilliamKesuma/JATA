@@ -1,0 +1,59 @@
+Nadia Prameswari
+Business Analyst | Information Systems | Technology & Project Delivery
+[contact details removed]
+PROFESSIONAL SUMMARY
+Honours Information Systems graduate who turns business requirements into specs developers can build. Refined a
+client PRD into user stories and acceptance criteria at Nimbora Cloud, served as Project Manager for 3 of 5 app
+projects at Rumah Kode Mobile Program, and analyzed two years of records covering 140+ events and 63 client
+organizations at Kanvas Raya Events.
+EDUCATION
+Universitas Cakra Samudra Semarang, Indonesia
+Bachelor's Degree in Information Systems, with Honours, GPA 3.64 2026
+WORK EXPERIENCE
+Kanvas Raya Events Indonesia
+Corporate Business Development August 2026 - November 2026
+● Supported corporate client engagement, proposals, budgeting and event planning for Bank Telaga Biru, Selatan
+Airways and Orbita Malaysia.
+● Analyzed two years of financial and operational data across 140+ events and 63 client organizations using Excel,
+identifying business trends, data gaps and insights for pricing and KPI development.
+● Assisted with client needs discovery and event rundowns alongside the sales lead.
+● Helped introduce AI tools into research, company profiling and reporting.
+NIMBORA CLOUD Malaysia
+Business Analyst & Cloud Engineering Trainee February 2026 - May 2026
+● Refined a client PRD into functional requirements, user stories and acceptance criteria, and prepared the
+blueprint, Functional Design Document and test scenarios.
+● Worked as BA in a 4-person team with two developers and QA, leading stakeholder discussions and translating
+requirements into developer tasks.
+● Oversaw testing and reviewed the Room Booking System against requirements.
+● Presented the Room Booking System to Nimbora HR, its Lead Solutions Architect and university representatives,
+earning Best Team recognition.
+● Self-directed learning project: built a serverless Command Center on AWS using Lambda, DynamoDB, Cognito, SQS
+and S3.
+Rumah Kode Mobile Program Indonesia
+iOS Developer Intern February 2025 - November 2025
+● Served as Project Manager for 3 of 5 projects, coordinating teams of 4–5 through sprint planning, development
+and UAT using Jira, Trello and Miro.
+● Contributed to five Swift application projects through user research, requirements gathering, UI/UX design and
+development; published LipatKata on the App Store.
+● Gathered requirements from external clients and end users and turned findings into user stories and product
+documentation.
+● Represented the 2025 cohort as spokesperson during visits from guests.
+LEADERSHIP EXPERIENCE
+Cakra Samudra Global Student Circle Indonesia
+Head Coordinator, Communications & Partnerships 2024 - 2025
+● Led an 8-member team managing relationships with 12+ international universities, including Harrowmere
+University, University of Penfold Bay and Lindqvist Institute of Technology; delivered 4 joint initiatives and 6
+cross-cultural programs.
+CERTIFICATIONS & ACHIEVEMENTS
+● App Development with Swift, Certified User (2026); national Programming and UI/UX certifications. Training: SAP
+Business Processes in Sales Order Management (completed 2024).
+● Nusantara Campus Innovation Challenge, Most Outstanding Social Innovation Award (October 2024).
+● Student Speaker, Samudra Ideas Conference (April 2025); Recurring Guest Speaker on AI, Technology & Leadership
+(2024–2026).
+SKILLS
+● Business Analysis & ERP: Requirements Elicitation, PRD/BRD Refinement, Functional Design Documents, User
+Stories, Acceptance Criteria, UAT, Stakeholder Management, ERP fundamentals, SAP (foundational exposure).
+● Project & Delivery: Agile/Scrum, Jira, Trello, Miro, Figma, Lucidchart, Cross-functional Team Coordination.
+● Data & Analytics: Advanced Excel, SQL, Python/Pandas, Power BI, Tableau, AWS (basic).
+● Technical: Swift/SwiftUI, HTML, CSS, JavaScript, React, Git/GitHub.
+● Communication: Indonesian & English, Public Speaking, Technical-to-Business Communication.
