@@ -4,30 +4,39 @@ JATA tailors a CV the way William does it by hand: keep the CV, change only what
 
 **How to use this plan (for Claude Code):** build one phase at a time, each on its own branch. Before each phase, explain your approach in plain words and wait for William's OK. After each phase, run every check, show the diff and stop. Never push without asking.
 
+## The design in one line
+
+The AI chooses; it doesn't write. It picks lines from the master CV by ID. New wording appears only when the user asks for it, one line at a time, with every changed word highlighted. In Phase 1, every false claim came from the AI writing freely.
+
 ## The process
 
-1. **Master CV.** Added once. It holds everything he has done, so it can be longer than one page.
+1. **Master CV.** Added once. It holds everything he has done, so it can be longer than one page. It can also hold several headlines and several summary sentences, written by the user.
 2. **Job.** Pasted text first. Links come last.
-3. **Review.** Each suggested change sits next to the original line, with a reason. He accepts, edits or rejects it.
-4. **Download.** A one-page PDF.
+3. **Pick.** One small AI request checks whether the job is a realistic match and picks the IDs of the headline, summary sentences, bullets and skills to show. It writes no CV text. A poor match gets only the list of what's missing.
+4. **Review.** The picked CV is shown as a page. He can swap, add or remove any line. On any line he can ask for **Suggest a rewording**, which shows the new wording with every added and removed word highlighted, and Accept, Edit or Reject.
+5. **Download.** A one-page PDF.
 
 What may change for a job:
 
-| Part | Allowed |
+| Part | How |
 | --- | --- |
-| Headline | Match the job's wording, if honest |
-| Summary | Rewrite using facts already in the master CV |
-| Bullets | Keep, reword, split, reorder, leave out, or swap in another from the master CV |
-| Skills | Reorder, regroup, trim |
+| Headline | The AI picks one of his headlines. A rewording only when he asks, for that line. |
+| Summary | The AI picks sentences from his summary sentences. If he has only one summary, JATA may suggest a new one, one sentence at a time, highlighted the same way. |
+| Bullets | The AI picks which to show and in what order. A rewording only when he asks, one line at a time. |
+| Skills | The AI picks, reorders and trims skill lines. A rewording only when he asks. |
 | Name, education, employers, job titles, dates | **Never** |
 
 ## Rules that always hold
 
 **Truth**
-- Every changed line lists the IDs of the master CV lines it came from. No source, no change.
-- Plain code, not AI, checks each changed line. A number, tool name or qualification that isn't in its source lines gets a visible "Check this" warning.
+- The AI never writes CV text, except one suggested line the user asked for, or one suggested summary sentence.
+- Every suggestion shows a word-level diff against its source lines: added words are highlighted and removed words are shown struck through. Words that aren't highlighted are copied from the master CV.
+- Every suggested line lists the IDs of the master CV lines it came from. No source, no suggestion.
+- Plain code, not AI, checks each suggestion. A number, tool name or qualification that isn't in its source lines gets a visible "Check this" warning.
+- A suggestion never drops a client name, number, tool or result from its line.
 - Skill levels stay exact: "foundational exposure" never becomes "experience".
 - Words that appear only in the job ad must not become things the candidate did.
+- An ID the AI returns that isn't in the master CV is dropped, by code.
 
 **Privacy**
 - The CV file is read in the browser and never uploaded. Only text goes to the server.
@@ -41,27 +50,40 @@ What may change for a job:
 - Every input has a size limit, checked on the server.
 
 **Cost: always free**
-- Use AI only for reading a CV once and for suggesting changes. Everything else is plain code.
-- The AI returns IDs and changed lines, never the whole CV.
+- Groq's free plan with `openai/gpt-oss-120b`.
+- Use AI only for labelling a CV's sections once, for picking lines, and for suggestions the user asks for. Everything else is plain code.
+- Each request stays under 40% of the model's tokens-per-minute limit, measured from Groq's own headers: the prompt, the thinking and the reply together.
+- The AI returns IDs and single lines, never the whole CV.
 - The same CV and job reuse the saved result.
 
-## Phase 1: Try Groq before switching
+## Phase 1: Try Groq before switching (done)
 
-Google's free Gemini plan may use submitted text to improve its products, and its terms say not to send personal information. Groq's free plan is the candidate to replace it.
+Done on the `phase-1/try-groq` branch, which stays unmerged and unpushed for reference. The trial used a made-up CV, three made-up jobs, strict JSON output and a plain-code checker with a word-level diff.
 
-Write a throwaway script that reads `GROQ_API_KEY` from `.env.local` without printing it. Use only made-up CVs and jobs. Compare `openai/gpt-oss-120b`, `qwen/qwen3.8-27b` and `openai/gpt-oss-20b` on two tasks:
+**What it found**
+- `openai/gpt-oss-120b` gave valid JSON every time, answered in under 6 seconds, and judged the fit correctly 7 times out of 7. Asked to keep bullets word for word, it did.
+- Every false claim came from free writing: summaries, headlines and reworded lines. With low reasoning and bullets kept as they were, it averaged 2.8 false claims per CV, all inside the marked words.
+- One tailoring request carrying the whole CV and every rule took 61–92% of the 8,000 tokens-per-minute limit. The prompt alone was 42%.
+- Reading the CV was exact only 1 time in 3. The model split or dropped wrapped lines.
+- `openai/gpt-oss-20b` failed 2 requests out of 6 on medium reasoning. `qwen/qwen3.8-27b` is limited to 1,000 output tokens a minute on this account.
 
-- **Read:** number the lines of a CV and send them. The AI returns only which line numbers are the headline, summary, jobs, bullets and skills. Code then copies the text, so the AI can't alter it.
-- **Tailor:** return only the changes, with source IDs and reasons, for one well-matched job and one badly matched job.
-
-Use strict JSON schema output. Groq doesn't support streaming with it, so use a simple time limit per request.
-
-**Pass if:** no invented facts in 10 runs, valid JSON every time, under 15 seconds, and each request fits inside the account's tokens-per-minute limit with room to spare. Report the tokens used. If it fails, stop and discuss.
+**Decision:** Groq and `openai/gpt-oss-120b`, with the design above. Small requests that pick IDs or suggest one line, plain code for joining wrapped lines.
 
 ## Phase 2: New engine
 
+**Reading a CV**
 - Read PDF, DOCX and TXT in the browser. If a PDF has no text, say it looks scanned and ask for DOCX or pasted text.
-- Replace Gemini with Groq, moving to the next Groq model if one is busy. Honour `retry-after`.
+- Plain code joins wrapped lines into bullets and paragraphs. The AI only labels the sections by line number (name, headline, summary, jobs, bullets, skills and so on) and writes no text.
+- The user sees the result and confirms or corrects it before it becomes the master CV.
+
+**Requests to Groq** (all strict JSON, a simple time limit, `retry-after` honoured)
+- **Label:** section labels for the joined lines.
+- **Pick:** the fit verdict and what's missing, then the IDs of the headline, summary sentences, bullets and skills, in order. No CV text.
+- **Suggest a rewording:** one line, its source IDs and a short reason.
+- **Suggest a summary sentence:** one sentence at a time, only when the master CV has a single summary.
+- If `openai/gpt-oss-120b` is busy, say so and offer to try again. Fall back to another model only if it passes the same checks.
+
+**Server**
 - Remove Gemini, Supabase, sign-in, the server file upload and Mammoth on the server.
 - Keep Upstash and its in-memory fallback. Start with 6 requests an hour per visitor and 80 a day for the whole site, then adjust to the limits shown in the Groq account.
 - Treat one IPv6 `/64` network as one visitor.
@@ -70,20 +92,28 @@ Use strict JSON schema output. Groq doesn't support streaming with it, so use a 
 - Add `server-only` to every file that touches a key. Add `npm run check:secrets`, which searches the built browser files for keys and prints only file names.
 - Add a Content-Security-Policy. Remove the outdated `X-XSS-Protection` header.
 
-**Done when:** tests cover every limit above, an oversized request never reaches the AI, and the public site no longer uses Gemini.
+**Repeat the Phase 1 checks on the new requests**, with made-up material only:
+- Label: the joined lines and labels match a hand-written answer key 3 times out of 3.
+- Pick: valid JSON every time, only real IDs, the fit verdict right, and at most 9 experience and leadership bullets.
+- Suggestions: every false claim is inside the highlighted words, and plain code catches numbers, tools and levels not in the sources.
+- Every request answers in under 15 seconds and stays under 40% of the per-minute limit.
+
+**Done when:** the Phase 1 checks pass on the new requests, tests cover every limit above, an oversized request never reaches the AI, and the public site no longer uses Gemini.
 
 ## Phase 3: Master CV and review
 
 **Master CV screen**
 - After reading, show the CV in its own order so he can correct mistakes. He can add, edit and delete bullets.
+- He can add several headlines and several summary sentences.
 - Remove the experience bank's search, categories and impact ratings.
 
 **Review screen**
-- Show the CV as a page, with changed lines marked by the yellow stitched edge.
-- For each change: the original, the suggestion, the reason, and Accept, Edit, Reject. Add "Accept all" and undo.
-- Suggestions with a "Check this" warning can't be accepted by "Accept all".
+- Show the picked CV as a page.
+- He can swap, add, remove and reorder lines from the master CV.
+- Each line has **Suggest a rewording**. A suggestion shows the original, the new wording with added and removed words highlighted in yellow, the reason, and Accept, Edit and Reject. Undo is always available.
+- A suggestion with a "Check this" warning says why before it can be accepted.
 - List what the job asks for that the master CV doesn't show, so he can decide whether to apply.
-- The cover email becomes a separate button, used only when wanted, in under 150 words.
+- The cover email becomes a separate button, used only when wanted, in under 150 words. It is free writing, so it gets the same highlighting and checks before it ships.
 
 **Design**
 - Keep the light look, one typeface, blue for actions and yellow only for changes.
