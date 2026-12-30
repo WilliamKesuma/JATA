@@ -30,6 +30,13 @@ export function getGeminiKey(): string | null {
   return key && key !== "your_key_here" ? key : null;
 }
 
+/**
+ * The SDK throws this when a stream ends with a piece left unfinished. That
+ * happens when the connection closes early, and also when Google sends part
+ * of a reply followed by an error such as an overload.
+ */
+const UNFINISHED_STREAM = "Incomplete JSON segment at the end";
+
 export function parseModelJson(text: string): unknown {
   const unfenced = text
     .trim()
@@ -62,10 +69,19 @@ async function readReply(
       config: { ...params.config, abortSignal: controller.signal },
     });
     let text = "";
-    for await (const chunk of stream) {
-      // Thinking notes arrive as chunks too. They reset the timer but are not in `text`.
-      text += chunk.text ?? "";
-      waitForMore();
+    try {
+      for await (const chunk of stream) {
+        // Thinking notes arrive as chunks too. They reset the timer but are not in `text`.
+        text += chunk.text ?? "";
+        waitForMore();
+      }
+    } catch (error) {
+      if (!(error instanceof Error && error.message === UNFINISHED_STREAM)) throw error;
+      // What arrived may still be a whole reply; the JSON check decides. Only
+      // the length is logged, because the text holds people's CV details.
+      console.warn(
+        `${params.model} stream ended unfinished after ${text.length} characters; checking what arrived.`
+      );
     }
     return text;
   } finally {
