@@ -113,7 +113,6 @@ Done on the `phase-1/try-groq` branch, which stays unmerged and unpushed for ref
 - Each line has **Suggest a rewording**. A suggestion shows the original, the new wording with added and removed words highlighted in yellow, the reason, and Accept, Edit and Reject. Undo is always available.
 - A suggestion with a "Check this" warning says why before it can be accepted.
 - List what the job asks for that the master CV doesn't show, so he can decide whether to apply.
-- The cover email becomes a separate button, used only when wanted, in under 150 words. It is free writing, so it gets the same highlighting and checks before it ships.
 
 **Design**
 - Keep the light look, one typeface, blue for actions and yellow only for changes.
@@ -142,6 +141,14 @@ Done on the `phase-1/try-groq` branch, which stays unmerged and unpushed for ref
 
 - Pasting text always works. A link is a shortcut that falls back to pasting.
 - The server opens only `https` links on a short list of job sites, blocks private network addresses (also after redirects), and has time and size limits.
+
+## Later
+
+- **Cover email.** Dropped for now. It is free writing, which caused every false claim in Phase 1. If it comes back: a separate button, used only when wanted, under 150 words, with the same highlighting and checks as suggestions.
+
+## Starting Phase 2
+
+- Make the Phase 2 branch from `main` and copy only `docs/plan.md` onto it from `phase-1/try-groq`. Bring none of the trial code.
 
 ## Before every merge
 
