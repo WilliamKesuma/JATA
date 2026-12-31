@@ -2,7 +2,7 @@
 
 **Job Application Tailoring Assistant.** Add your CV once, paste a job description, and get a tailored CV summary, a short cover email and your best-matching experience.
 
-[Try the live demo](https://jata-beige.vercel.app)
+Status: being rebuilt. The live demo is paused while I change how the AI works. In testing, it made false claims when it wrote freely, so the new version selects from verified experience instead. The details below describe the previous version.
 
 ## What it does
 
