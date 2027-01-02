@@ -95,8 +95,14 @@ Visitors see "JATA is being rebuilt" until Phase 3. The server refuses every AI 
 - Remove Gemini, Supabase, sign-in, the server file upload and Mammoth on the server.
 - Keep Upstash and its in-memory fallback. Start with 6 requests an hour per visitor and 60 a day for the whole site, then adjust to the limits shown in the Groq account.
 - Treat one IPv6 `/64` network as one visitor.
-- Server limits: CV 12,000 characters, job 6,000 characters, plus a limit on each line and on the number of lines. Reject bigger requests before calling the AI.
-- A full-size CV may not fit in one request: 12,000 characters is roughly 3,000 tokens, and the 40% target is 3,200 for the prompt, thinking and reply together. Parts B and C must measure this with real requests before choosing the final limits, then lower them or split the request.
+- Server limits: CV 10,000 characters and 100 lines, 600 characters a line, job 6,000 characters. Reject bigger requests before calling the AI.
+- Part B measured labelling on 2 January 2027 with made-up CVs, 13 requests in all. The target is 3,200 tokens: 40% of 8,000, for the prompt, thinking and reply together.
+  - Normal CV (about 1,400 characters, 28 lines): 1,205 to 1,257 tokens, English and Indonesian.
+  - Full-size CV (about 11,900 characters, 132 lines): 3,073 to 3,231 tokens in English, 3,169 to 3,329 in Indonesian. Some were over the target.
+  - 300 short lines (7,371 characters): 3,641 tokens. The number of lines costs more than the number of characters.
+  - Labels fully right: normal English 1 of 3, normal Indonesian 3 of 3, full-size English 0 of 3, full-size Indonesian 3 of 3. Each miss was one line marked "Not sure". The normal English misses were a section title, which plain code now labels. That fix has not been rerun on Groq.
+  - So the CV limit went from 12,000 characters and 300 lines to 10,000 and 100. That should use about 2,800 tokens, which is an estimate, not a measurement.
+- Labelling sends only the start of each line, but picking needs whole lines and the job. At full length that is roughly 4,000 tokens before any reply. Part C needs shorter limits or a split request, and must measure it.
 - Log only the model name, status, time and token count. Never log error objects that came from parsing an AI reply.
 - Add `server-only` to every file that touches a key. Add `npm run check:secrets`, which searches the built browser files for keys and prints only file names.
 - Add a Content-Security-Policy. Remove the outdated `X-XSS-Protection` header.
@@ -143,6 +149,7 @@ Visitors see "JATA is being rebuilt" until Phase 3. The server refuses every AI 
 - Make the PDF in the browser, with real selectable text so application systems can read it.
 - Follow the layout of William's own CV: centred name and headline, ruled section headings, right-aligned dates. Ask him for a sample first, and never put it in this project.
 - Count the pages. If it runs over, suggest the weakest-matching bullets to leave out. Never shrink the text below 10 pt.
+- Let the user add web addresses for links such as "LinkedIn" and "Portfolio". In some PDFs these are clickable words, so their addresses are lost when the text is read.
 
 **Done when:** short, normal and long CVs all give one readable page.
 

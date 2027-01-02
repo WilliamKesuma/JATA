@@ -12,6 +12,8 @@ export function contentSecurityPolicy(nonce: string, isDev: boolean): string {
     "img-src 'self'",
     "font-src 'self'",
     "connect-src 'self'",
+    // The PDF reader. Its own, stricter policy is in next.config.ts.
+    "worker-src 'self'",
     "form-action 'self'",
     "base-uri 'none'",
     "frame-ancestors 'none'",

@@ -23,6 +23,11 @@ body {
   outline-offset: 2px;
 }
 
+/* Titles take focus only so screen readers say them. */
+[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;

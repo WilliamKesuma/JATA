@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Made and removed by the browser tests.
+    "test-results/**",
   ]),
 ]);
 

@@ -1,4 +1,9 @@
+import { isOpen } from "@/lib/open";
+import { CvScreen } from "./cv-screen";
+
 export default function Home() {
+  if (isOpen()) return <CvScreen />;
+
   return (
     <main className="mx-auto max-w-xl px-5 py-16 sm:py-24">
       <p className="text-2xl font-extrabold tracking-tight">JATA</p>
