@@ -25,6 +25,13 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        // The PDF reader runs in this file. It gets the file's bytes from the
+        // page, so it needs no network, and a harmful PDF gets none either.
+        // Vercel adds a folder to the path, so any folder matches.
+        source: "/_next/static/:path*/:file(pdf\\.worker.*)",
+        headers: [{ key: "Content-Security-Policy", value: "default-src 'none'" }],
+      },
     ];
   },
 };

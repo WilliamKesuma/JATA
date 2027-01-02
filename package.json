@@ -8,17 +8,22 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
+    "test:e2e": "next build && playwright test",
     "check:groq": "node --env-file=.env.local --conditions=react-server scripts/check-groq.mjs",
-    "check:secrets": "node --env-file-if-exists=.env.local scripts/check-secrets.mjs"
+    "check:secrets": "node --env-file-if-exists=.env.local scripts/check-secrets.mjs",
+    "check:labels": "node --env-file=.env.local --conditions=react-server scripts/check-labels.mjs"
   },
   "dependencies": {
     "@fontsource-variable/schibsted-grotesk": "^6.0.1",
+    "fflate": "^0.8.4",
     "next": "^16.5.3",
+    "pdfjs-dist": "^6.5.438",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "server-only": "^0.0.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^24.19.5",
     "@types/react": "^19",
