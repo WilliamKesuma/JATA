@@ -1,19 +1,17 @@
+import "server-only";
 import { isIP } from "node:net";
 
-export const IP_LIMIT_PER_HOUR = 10;
-export const USER_LIMIT_PER_DAY = 25;
-export const GLOBAL_LIMIT_PER_DAY = 150;
+export const VISITOR_LIMIT_PER_HOUR = 6;
+export const SITE_LIMIT_PER_DAY = 60;
 export const MIN_INTERVAL_MS = 10_000;
 
 const HOUR_SECONDS = 60 * 60;
 const DAY_SECONDS = 24 * HOUR_SECONDS;
 const REDIS_TIMEOUT_MS = 1_500;
 
-export type RateLimitAction = "parse" | "tailor";
+export type RateLimitAction = "label" | "pick" | "suggest";
 
-export type RateLimitDecision =
-  | { ok: true }
-  | { ok: false; status: 429; message: string };
+export type RateLimitDecision = { ok: true } | { ok: false; message: string };
 
 /** The two operations the limiter needs. Redis and memory both provide them. */
 type CounterStore = {
@@ -24,7 +22,7 @@ type CounterStore = {
 };
 
 function deny(message: string): RateLimitDecision {
-  return { ok: false, status: 429, message };
+  return { ok: false, message };
 }
 
 function getClientIp(request: Request): string {
@@ -35,6 +33,30 @@ function getClientIp(request: Request): string {
   ];
 
   return candidates.find((value) => value && isIP(value)) ?? "127.0.0.1";
+}
+
+/**
+ * Names the visitor behind an address. A home or phone on IPv6 is given a
+ * whole /64 network and can change address inside it at will, so the network
+ * counts as one visitor. IPv4 written as IPv6 counts as the IPv4 address.
+ */
+export function visitorFromIp(ip: string): string {
+  if (isIP(ip) !== 6) return ip;
+
+  // URL rewrites any spelling of an address into the one standard form.
+  const standard = new URL(`http://[${ip.split("%")[0]}]`).hostname.slice(1, -1);
+  const [head, tail] = standard.split("::");
+  const start = head ? head.split(":") : [];
+  const end = tail ? tail.split(":") : [];
+  const groups = [...start, ...Array(8 - start.length - end.length).fill("0"), ...end];
+
+  if (groups.slice(0, 5).every((group) => group === "0") && groups[5] === "ffff") {
+    return groups
+      .slice(6)
+      .flatMap((group) => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255])
+      .join(".");
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
 }
 
 async function redisPipeline(commands: (string | number)[][]): Promise<unknown[]> {
@@ -55,7 +77,7 @@ async function redisPipeline(commands: (string | number)[][]): Promise<unknown[]
   const replies = (await response.json()) as { result?: unknown; error?: string }[];
   return replies.map((reply) => {
     if (reply.error) {
-      throw new Error(reply.error);
+      throw new Error("Redis refused a command");
     }
     return reply.result;
   });
@@ -110,29 +132,21 @@ const memoryStore: CounterStore = {
 async function check(
   store: CounterStore,
   visitor: string,
-  action: RateLimitAction,
-  signedIn: boolean
+  action: RateLimitAction
 ): Promise<RateLimitDecision> {
   if (!(await store.claim(`jata:cooldown:${action}:${visitor}`, MIN_INTERVAL_MS))) {
     return deny("Please wait a few seconds before trying again.");
   }
 
-  if (signedIn) {
-    const used = await store.increment(`jata:day:${visitor}`, DAY_SECONDS);
-    if (used > USER_LIMIT_PER_DAY) {
-      return deny(`You've used all ${USER_LIMIT_PER_DAY} of today's AI requests. Try again tomorrow.`);
-    }
-  } else {
-    const used = await store.increment(`jata:hour:${visitor}`, HOUR_SECONDS);
-    if (used > IP_LIMIT_PER_HOUR) {
-      return deny(`You've used all ${IP_LIMIT_PER_HOUR} AI requests for this hour. Try again later.`);
-    }
+  const used = await store.increment(`jata:hour:${visitor}`, HOUR_SECONDS);
+  if (used > VISITOR_LIMIT_PER_HOUR) {
+    return deny(`You've used all ${VISITOR_LIMIT_PER_HOUR} AI requests for this hour. Try again later.`);
   }
 
-  // The daily cap covers everyone, so the Gemini bill has a ceiling.
+  // The daily cap covers everyone, so JATA stays inside Groq's free plan.
   const total = await store.increment("jata:day:all", DAY_SECONDS);
-  if (total > GLOBAL_LIMIT_PER_DAY) {
-    return deny("This demo has reached today's limit. Please try again tomorrow.");
+  if (total > SITE_LIMIT_PER_DAY) {
+    return deny("JATA has reached today's limit. Please try again tomorrow.");
   }
 
   return { ok: true };
@@ -147,19 +161,18 @@ async function check(
  */
 export async function enforceRateLimit(
   request: Request,
-  action: RateLimitAction,
-  userId?: string | null
+  action: RateLimitAction
 ): Promise<RateLimitDecision> {
-  const visitor = userId ? `user:${userId}` : `ip:${getClientIp(request)}`;
-  const signedIn = Boolean(userId);
+  const visitor = `ip:${visitorFromIp(getClientIp(request))}`;
 
   if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
     try {
-      return await check(redisStore, visitor, action, signedIn);
-    } catch (error) {
-      console.error("Redis is unreachable, using in-memory rate limits:", error);
+      return await check(redisStore, visitor, action);
+    } catch {
+      // The error itself stays out of the log: it can hold the visitor's address.
+      console.error("Redis is unreachable, using in-memory rate limits.");
     }
   }
 
-  return check(memoryStore, visitor, action, signedIn);
+  return check(memoryStore, visitor, action);
 }

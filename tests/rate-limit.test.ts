@@ -27,9 +27,9 @@ describe("enforceRateLimit", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")));
     const { enforceRateLimit } = await loadLimiter();
 
-    expect((await enforceRateLimit(from("1.1.1.1"), "parse")).ok).toBe(true);
+    expect((await enforceRateLimit(from("1.1.1.1"), "label")).ok).toBe(true);
     // The fallback still limits.
-    expect((await enforceRateLimit(from("1.1.1.1"), "parse")).ok).toBe(false);
+    expect((await enforceRateLimit(from("1.1.1.1"), "label")).ok).toBe(false);
   });
 
   it("uses Redis replies when Redis is up", async () => {
@@ -40,48 +40,66 @@ describe("enforceRateLimit", () => {
       vi.fn(async (_url: string, init: RequestInit) => {
         const commands = JSON.parse(init.body as string) as unknown[][];
         return Response.json(
-          commands.map(([name]) => ({ result: name === "INCR" ? 11 : "OK" }))
+          commands.map(([name]) => ({ result: name === "INCR" ? 7 : "OK" }))
         );
       })
     );
     const { enforceRateLimit } = await loadLimiter();
 
-    const decision = await enforceRateLimit(from("1.1.1.1"), "tailor");
-    expect(decision).toMatchObject({ ok: false, status: 429 });
+    const decision = await enforceRateLimit(from("1.1.1.1"), "pick");
+    expect(decision).toMatchObject({ ok: false });
   });
 
   it("cools down each action separately", async () => {
     const { enforceRateLimit, MIN_INTERVAL_MS } = await loadLimiter();
 
-    expect((await enforceRateLimit(from("1.1.1.1"), "parse")).ok).toBe(true);
-    expect((await enforceRateLimit(from("1.1.1.1"), "tailor")).ok).toBe(true);
-    expect((await enforceRateLimit(from("1.1.1.1"), "tailor")).ok).toBe(false);
+    expect((await enforceRateLimit(from("1.1.1.1"), "label")).ok).toBe(true);
+    expect((await enforceRateLimit(from("1.1.1.1"), "pick")).ok).toBe(true);
+    expect((await enforceRateLimit(from("1.1.1.1"), "pick")).ok).toBe(false);
 
     vi.advanceTimersByTime(MIN_INTERVAL_MS + 1);
-    expect((await enforceRateLimit(from("1.1.1.1"), "tailor")).ok).toBe(true);
+    expect((await enforceRateLimit(from("1.1.1.1"), "pick")).ok).toBe(true);
   });
 
-  it("allows 10 requests an hour per visitor, 25 a day when signed in", async () => {
+  it("allows 6 requests an hour per visitor", async () => {
     const { enforceRateLimit, MIN_INTERVAL_MS } = await loadLimiter();
-    const countAllowed = async (userId?: string) => {
-      let allowed = 0;
-      for (let i = 0; i < 30; i++) {
-        if ((await enforceRateLimit(from("1.1.1.1"), "tailor", userId)).ok) allowed++;
-        vi.advanceTimersByTime(MIN_INTERVAL_MS + 1);
-      }
-      return allowed;
-    };
+    let allowed = 0;
+    for (let i = 0; i < 12; i++) {
+      if ((await enforceRateLimit(from("1.1.1.1"), "pick")).ok) allowed++;
+      vi.advanceTimersByTime(MIN_INTERVAL_MS + 1);
+    }
+    expect(allowed).toBe(6);
 
-    expect(await countAllowed()).toBe(10);
-    expect(await countAllowed("user-1")).toBe(25);
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    expect((await enforceRateLimit(from("1.1.1.1"), "pick")).ok).toBe(true);
   });
 
-  it("caps the whole site at 150 requests a day", async () => {
+  it("caps the whole site at 60 requests a day", async () => {
     const { enforceRateLimit } = await loadLimiter();
     let allowed = 0;
-    for (let i = 0; i < 160; i++) {
-      if ((await enforceRateLimit(from(`10.0.0.${i}`), "parse")).ok) allowed++;
+    for (let i = 0; i < 70; i++) {
+      if ((await enforceRateLimit(from(`10.0.0.${i}`), "label")).ok) allowed++;
     }
-    expect(allowed).toBe(150);
+    expect(allowed).toBe(60);
+  });
+
+  it("treats one IPv6 /64 network as one visitor", async () => {
+    const { enforceRateLimit } = await loadLimiter();
+    expect((await enforceRateLimit(from("2001:db8:1:2::1"), "pick")).ok).toBe(true);
+    expect((await enforceRateLimit(from("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), "pick")).ok).toBe(false);
+    expect((await enforceRateLimit(from("2001:db8:1:3::1"), "pick")).ok).toBe(true);
+  });
+
+  it.each([
+    ["1.2.3.4", "1.2.3.4"],
+    ["::ffff:1.2.3.4", "1.2.3.4"],
+    ["::ffff:0102:0304", "1.2.3.4"],
+    ["2001:DB8:0001:2::9", "2001:db8:1:2::/64"],
+    ["2001:db8::1", "2001:db8:0:0::/64"],
+    ["::1", "0:0:0:0::/64"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64"],
+  ])("reads %s as %s", async (ip, visitor) => {
+    const { visitorFromIp } = await loadLimiter();
+    expect(visitorFromIp(ip)).toBe(visitor);
   });
 });

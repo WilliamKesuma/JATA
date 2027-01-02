@@ -23,16 +23,6 @@ body {
   outline-offset: 2px;
 }
 
-/* Marks a CV bullet the AI picked for the job: measuring tape with a stitch. */
-.matched {
-  background-image:
-    repeating-linear-gradient(var(--color-ink) 0 6px, transparent 6px 11px),
-    linear-gradient(var(--color-tape), var(--color-tape));
-  background-position: 4px 0, 0 0;
-  background-repeat: no-repeat;
-  background-size: 2px 100%, 10px 100%;
-}
-
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
